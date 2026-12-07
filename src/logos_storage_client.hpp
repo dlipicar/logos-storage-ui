@@ -91,7 +91,7 @@ public:
                                                               const std::string& label) override;
 
 private:
-    ::logos::sdk::Result<::logos::sdk::Route> ensure_route();
+    ::logos::sdk::Result<::logos::sdk::Route> ensure_route(bool* was_cached = nullptr);
     void invalidate_route(std::uint64_t route_id) noexcept;
 
     template <class CoreResp, class PrepareFn>
