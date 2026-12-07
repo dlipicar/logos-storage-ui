@@ -102,6 +102,7 @@ private:
     std::uint64_t timeout_ms_ = 30000u;
     std::atomic<bool> closed_{false};
 
+    mutable std::mutex route_open_mu_;
     mutable std::mutex route_mu_;
     std::optional<::logos::sdk::Route> route_;
     std::shared_ptr<std::atomic<bool>> route_alive_;

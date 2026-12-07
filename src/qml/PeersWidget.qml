@@ -29,7 +29,7 @@ LogosFrame {
         Image {
             Layout.preferredWidth: 28
             Layout.preferredHeight: 26
-            source: Qt.resolvedUrl("assets/global-line.svg")
+            source: Qt.resolvedUrl("global-line.svg")
             sourceSize: Qt.size(64, 58)
             fillMode: Image.PreserveAspectFit
         }

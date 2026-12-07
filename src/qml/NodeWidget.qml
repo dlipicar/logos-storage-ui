@@ -69,7 +69,7 @@ LogosFrame {
             Image {
                 Layout.preferredWidth: 24
                 Layout.preferredHeight: 24
-                source: Qt.resolvedUrl("assets/node-tree.svg")
+                source: Qt.resolvedUrl("node-tree.svg")
                 sourceSize: Qt.size(48, 48)
                 fillMode: Image.PreserveAspectFit
             }
