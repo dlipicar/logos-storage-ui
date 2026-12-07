@@ -18,13 +18,33 @@ LogosFrame {
     property var transfersModel: null
     property bool running: false
     property int activeTab: 0  // 0: Datasets, 1: Transfers, 2: Names (SNS)
+    property var activeFetches: []  // [{ cid, downloadId }]
     signal reportError(string title, string detail)
+
+    function formatErr(err) {
+        if (!err)
+            return "unknown error"
+        if (typeof err === "string")
+            return err
+        if (err.failure)
+            return formatErr(err.failure)
+        return err.detail || err.message || err.code || JSON.stringify(err)
+    }
+
+    function removeActiveFetch(downloadId) {
+        const next = []
+        for (let i = 0; i < root.activeFetches.length; ++i) {
+            if (root.activeFetches[i].downloadId !== downloadId)
+                next.push(root.activeFetches[i])
+        }
+        root.activeFetches = next
+    }
 
     function toggleAdvertise(cid, nextVal) {
         if (!root.backend || typeof logos === "undefined" || !logos)
             return
         logos.watch(root.backend.setAdvertise({ cid: cid, advertise: nextVal }), function () {}, function (err) {
-            root.reportError("Advertise toggle failed", err.detail || err.message || err.code || "")
+            root.reportError("Advertise toggle failed", root.formatErr(err))
         })
     }
 
@@ -32,16 +52,70 @@ LogosFrame {
         if (!root.backend || typeof logos === "undefined" || !logos)
             return
         logos.watch(root.backend.remove({ cid: cid }), function () {}, function (err) {
-            root.reportError("Remove failed", err.detail || err.message || err.code || "")
+            root.reportError("Remove failed", root.formatErr(err))
         })
     }
 
     function fetchDataset(cid) {
         if (!root.backend || typeof logos === "undefined" || !logos)
             return
-        logos.watch(root.backend.fetch({ cid: cid }), function () {}, function (err) {
-            root.reportError("Fetch failed", err.detail || err.message || err.code || "")
+        logos.watch(root.backend.fetch({ cid: cid }), function (res) {
+            if (res && res.failure) {
+                root.reportError("Fetch failed", root.formatErr(res.failure))
+                return
+            }
+            const dlId = res && res.download_id !== undefined ? Number(res.download_id) : -1
+            if (dlId >= 0) {
+                const next = root.activeFetches.slice()
+                next.push({ cid: cid, downloadId: dlId })
+                root.activeFetches = next
+                root.pollActiveFetches()
+            }
+        }, function (err) {
+            root.reportError("Fetch failed", root.formatErr(err))
         })
+    }
+
+    function cancelFetch(transferId, cid) {
+        if (!root.backend || typeof logos === "undefined" || !logos)
+            return
+        if (!transferId || transferId.indexOf("fetch-") !== 0)
+            return
+        const dlId = Number(transferId.substring(6))
+        if (isNaN(dlId))
+            return
+        root.removeActiveFetch(dlId)
+        logos.watch(root.backend.fetchCancel({ cid: cid, download_id: dlId }), function () {}, function (err) {
+            root.reportError("Cancel failed", root.formatErr(err))
+        })
+    }
+
+    function pollActiveFetches() {
+        if (!root.backend || !root.running || typeof logos === "undefined" || !logos)
+            return
+        const snapshot = root.activeFetches.slice()
+        for (let i = 0; i < snapshot.length; ++i) {
+            const entry = snapshot[i]
+            logos.watch(
+                root.backend.fetchStatus({ cid: entry.cid, download_id: entry.downloadId }),
+                function (st) {
+                    if (!st || st.failure || st.done) {
+                        root.removeActiveFetch(entry.downloadId)
+                    }
+                },
+                function () {
+                    root.removeActiveFetch(entry.downloadId)
+                }
+            )
+        }
+    }
+
+    Timer {
+        id: fetchPollTimer
+        interval: 600
+        repeat: true
+        running: root.running && root.activeFetches.length > 0
+        onTriggered: root.pollActiveFetches()
     }
 
     ColumnLayout {
@@ -189,6 +263,14 @@ LogosFrame {
                             + " / " + Utils.formatBytes(Number(model.bytesTotal || 0))
                         color: Theme.palette.textSecondary
                         font.family: Theme.typography.mono
+                    }
+                    LogosButton {
+                        visible: model.kind === "fetch" && model.status === "active"
+                        text: "Cancel"
+                        compact: true
+                        variant: LogosButton.Variant.Secondary
+                        enabled: root.running
+                        onClicked: root.cancelFetch(model.transferId, model.cid)
                     }
                 }
             }

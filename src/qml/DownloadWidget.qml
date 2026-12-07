@@ -16,9 +16,21 @@ LogosFrame {
     implicitHeight: 160
 
     property var transfersModel: null
+    property int modelRev: 0
 
-    readonly property var latestTransfer: transfersModel && transfersModel.count > 0
-        ? transfersModel.get(0) : null
+    Connections {
+        target: root.transfersModel
+        ignoreUnknownSignals: true
+        function onDataChanged() { root.modelRev++ }
+        function onRowsInserted() { root.modelRev++ }
+        function onRowsRemoved() { root.modelRev++ }
+        function onModelReset() { root.modelRev++ }
+    }
+
+    readonly property var latestTransfer: {
+        void root.modelRev
+        return transfersModel && transfersModel.count > 0 ? transfersModel.get(0) : null
+    }
 
     ColumnLayout {
         anchors.fill: parent

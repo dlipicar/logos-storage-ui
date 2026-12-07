@@ -153,7 +153,7 @@ void StorageUiEngine::upsert_transfer(const ::storage_ui::Transfer_row& row) {
     const auto& rows = transfers_.rows();
     for (std::size_t i = 0; i < rows.size(); ++i) {
         if (rows[i].transfer_id == row.transfer_id) {
-            transfers_.update(i, row, {"status", "cid", "bytes_done", "bytes_total", "detail"});
+            transfers_.update(i, row, {"status", "cid", "filename", "bytes_done", "bytes_total", "detail"});
             return;
         }
     }
@@ -398,6 +398,31 @@ void StorageUiEngine::refresh_manifests_and_space_best_effort() {
     }
 
     emit_state_change(ev);
+
+    // Poll any in-flight fetch transfers so active fetches never stay stale across refreshes.
+    std::vector<std::pair<std::string, std::uint64_t>> active_fetches;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (const auto& r : transfers_.rows()) {
+            if (r.kind == ::storage_ui::Transfer_kind::Fetch &&
+                r.status == ::storage_ui::Transfer_status::Active &&
+                r.transfer_id.rfind("fetch-", 0) == 0 &&
+                !r.cid.empty()) {
+                try {
+                    const auto dl_id = std::stoull(r.transfer_id.substr(6));
+                    active_fetches.emplace_back(r.cid, static_cast<std::uint64_t>(dl_id));
+                } catch (...) {
+                }
+            }
+        }
+    }
+    for (const auto& [cid, dl_id] : active_fetches) {
+        ::storage_ui::Fetch_status_request freq;
+        freq.cid = cid;
+        freq.download_id = dl_id;
+        (void)fetch_status(freq);
+    }
+
     refresh_manifests_and_space_best_effort();
 
     std::lock_guard<std::mutex> lock(mu_);
@@ -918,12 +943,48 @@ void StorageUiEngine::refresh_manifests_and_space_best_effort() {
         record_error(res.error.code, res.error.detail);
         return make_err_resp<::storage_ui::Fetch_response>(make_failure(res.error));
     }
+
+    std::string known_filename;
+    std::uint64_t known_size = 0u;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (const auto& m : manifests_.rows()) {
+            if (m.cid == req.cid) {
+                known_filename = m.filename;
+                known_size = m.dataset_size;
+                break;
+            }
+        }
+    }
+
     ::storage_ui::Transfer_row row;
     row.transfer_id = "fetch-" + std::to_string(res.value);
     row.kind = ::storage_ui::Transfer_kind::Fetch;
     row.status = ::storage_ui::Transfer_status::Active;
     row.cid = clamp_str(req.cid, 128u);
+    row.filename = known_filename;
+    row.bytes_done = 0u;
+    row.bytes_total = known_size;
+
+    // Immediately sample fetch_status once in case the dataset is already cached locally.
+    if (auto st = client_->fetch_status(req.cid, res.value); st.ok) {
+        constexpr std::uint64_t kBlockSize = 65536u;
+        const std::uint64_t total_bytes =
+            known_size > 0u ? known_size : (st.value.blocks_total * kBlockSize);
+        const std::uint64_t done_bytes = st.value.done
+            ? total_bytes
+            : (known_size > 0u
+                   ? std::min<std::uint64_t>(known_size, st.value.blocks_done * kBlockSize)
+                   : (st.value.blocks_done * kBlockSize));
+        row.status = st.value.done ? ::storage_ui::Transfer_status::Completed : ::storage_ui::Transfer_status::Active;
+        row.bytes_done = done_bytes;
+        row.bytes_total = total_bytes;
+    }
+
     upsert_transfer(row);
+    if (row.status == ::storage_ui::Transfer_status::Completed) {
+        refresh_manifests_and_space_best_effort();
+    }
 
     return make_ok_resp<::storage_ui::Fetch_response>([&](auto& ok) { ok.download_id = res.value; });
 }
@@ -937,14 +998,42 @@ void StorageUiEngine::refresh_manifests_and_space_best_effort() {
         record_error(res.error.code, res.error.detail);
         return make_err_resp<::storage_ui::Fetch_status_response>(make_failure(res.error));
     }
+
+    std::string known_filename;
+    std::uint64_t known_size = 0u;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (const auto& m : manifests_.rows()) {
+            if (m.cid == req.cid) {
+                known_filename = m.filename;
+                known_size = m.dataset_size;
+                break;
+            }
+        }
+    }
+
+    constexpr std::uint64_t kBlockSize = 65536u;
+    const std::uint64_t total_bytes =
+        known_size > 0u ? known_size : (res.value.blocks_total * kBlockSize);
+    const std::uint64_t done_bytes = res.value.done
+        ? total_bytes
+        : (known_size > 0u
+               ? std::min<std::uint64_t>(known_size, res.value.blocks_done * kBlockSize)
+               : (res.value.blocks_done * kBlockSize));
+
     ::storage_ui::Transfer_row row;
     row.transfer_id = "fetch-" + std::to_string(req.download_id);
     row.kind = ::storage_ui::Transfer_kind::Fetch;
     row.status = res.value.done ? ::storage_ui::Transfer_status::Completed : ::storage_ui::Transfer_status::Active;
     row.cid = clamp_str(req.cid, 128u);
-    row.bytes_done = res.value.blocks_done;
-    row.bytes_total = res.value.blocks_total;
+    row.filename = known_filename;
+    row.bytes_done = done_bytes;
+    row.bytes_total = total_bytes;
     upsert_transfer(row);
+
+    if (res.value.done) {
+        refresh_manifests_and_space_best_effort();
+    }
 
     return make_ok_resp<::storage_ui::Fetch_status_response>([&](auto& ok) {
         ok.blocks_done = res.value.blocks_done;
