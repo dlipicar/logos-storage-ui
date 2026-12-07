@@ -14,43 +14,21 @@ LogosFrame {
     implicitWidth: 500
     implicitHeight: 500
 
-    property var backend: MockBackend
-    property double total: 0
-    property double used: 0
-    property double prevUsed: -1 // tracks last known used to detect upload deltas
+    property var backend: null
+    property bool ready: false
+    readonly property double total: ready && backend ? Number(backend.quotaMaxBytes || 0) : 0
+    readonly property double used: ready && backend ? Number(backend.quotaUsedBytes || 0) : 0
+    readonly property double reserved: ready && backend ? Number(backend.quotaReservedBytes || 0) : 0
+    readonly property double totalBlocks: ready && backend ? Number(backend.totalBlocks || 0) : 0
+    property double prevUsed: -1
 
-    readonly property real fraction: root.total > 0 ? Math.min(
-                                                          root.used / root.total,
-                                                          1.0) : 0
+    readonly property real fraction: root.total > 0 ? Math.min(root.used / root.total, 1.0) : 0
 
-    function refreshSpace() {
-        let space = root.backend.space()
-        root.total = space.total
-        root.used = space.used
-    }
-
-    Connections {
-        target: root.backend
-
-        function onSpaceUpdated(total, used) {
-            // Detect upload activity from growing used-space
-            if (root._prevUsed >= 0) {
-                var delta = used - root._prevUsed
-                if (delta > 0)
-                    activityGraph.addActivity(delta)
-            }
-            root.prevUsed = used
-            root.total = total
-            root.used = used
+    onUsedChanged: {
+        if (root.prevUsed >= 0 && root.used > root.prevUsed) {
+            activityGraph.addActivity(root.used - root.prevUsed)
         }
-
-        function onDownloadChunk(len) {
-            activityGraph.addActivity(len)
-        }
-
-        function onUploadChunk(len) {
-            activityGraph.addActivity(len)
-        }
+        root.prevUsed = root.used
     }
 
     ColumnLayout {
@@ -75,9 +53,7 @@ LogosFrame {
                 VaultText {}
             }
 
-            Item {
-                Layout.fillWidth: true
-            }
+            Item { Layout.fillWidth: true }
 
             ColumnLayout {
                 Layout.alignment: Qt.AlignTop
@@ -108,7 +84,7 @@ LogosFrame {
                 }
 
                 LogosText {
-                    text: "Total space available"
+                    text: root.totalBlocks + " blocks · " + Utils.formatBytes(root.reserved) + " reserved"
                     font.pixelSize: Theme.typography.secondaryText
                     color: Theme.palette.textSecondary
                     font.family: Theme.typography.mono
@@ -116,109 +92,17 @@ LogosFrame {
             }
         }
 
-        Rectangle {
+        ArcGauge {
+            Layout.alignment: Qt.AlignHCenter
             Layout.fillWidth: true
-            Layout.preferredHeight: 1
-            color: Theme.palette.textTertiary
-            opacity: 0.2
+            Layout.preferredHeight: 190
+            fraction: root.fraction
         }
 
-        Rectangle {
+        DiskActivityGraph {
+            id: activityGraph
             Layout.fillWidth: true
-            Layout.preferredHeight: 120
-            color: Theme.palette.backgroundBlack
-
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                height: 40
-                color: Theme.palette.borderSubtle
-
-                Rectangle {
-                    width: parent.width * root.fraction + 10
-                    height: parent.height
-                    radius: parent.radius
-                    color: Theme.palette.accentOrange
-
-                    Behavior on width {
-                        NumberAnimation {
-                            duration: 300
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-                }
-            }
-        }
-
-        // Legend
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: false
-            Layout.alignment: Qt.AlignTop
-            spacing: Theme.spacing.medium
-
-            // Utilized
-            RowLayout {
-                spacing: Theme.spacing.tiny
-                Rectangle {
-                    Layout.preferredWidth: 8
-                    Layout.preferredHeight: 8
-                    radius: Theme.spacing.radiusSmall
-                    color: Theme.palette.accentOrange
-                    Layout.alignment: Qt.AlignVCenter
-                }
-                LogosText {
-                    text: Utils.formatBytes(root.used) + " Utilized"
-                    font.pixelSize: Theme.typography.secondaryText
-                    font.family: Theme.typography.mono
-                    color: Theme.palette.textSecondary
-                }
-            }
-
-            // Free
-            RowLayout {
-                spacing: Theme.spacing.tiny
-                Rectangle {
-                    Layout.preferredWidth: 8
-                    Layout.preferredHeight: 8
-                    radius: Theme.spacing.radiusSmall
-                    color: Theme.palette.backgroundSecondary
-                    Layout.alignment: Qt.AlignVCenter
-                }
-                LogosText {
-                    text: Utils.formatBytes(root.total - root.used) + " Free"
-                    font.pixelSize: Theme.typography.secondaryText
-                    font.family: Theme.typography.mono
-                    color: Theme.palette.textMuted
-                }
-            }
-        }
-
-        // ── Disk activity graph (ECG-style) ──────────────────────────────────
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 90
-            color: Theme.palette.backgroundBlack
-            radius: Theme.spacing.radiusSmall
-
-            DiskActivityGraph {
-                id: activityGraph
-                anchors.fill: parent
-                anchors.margins: Theme.spacing.small
-                lineColor: Theme.palette.primary
-            }
-
-            LogosText {
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-                anchors.bottomMargin: Theme.spacing.small
-                anchors.leftMargin: Theme.spacing.small
-                text: "Disk Utilization Rate"
-                font.pixelSize: Theme.typography.secondaryText
-                color: Theme.palette.textSecondary
-                font.family: Theme.typography.mono
-            }
+            Layout.fillHeight: true
         }
     }
 
@@ -227,6 +111,6 @@ LogosFrame {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        title: "Storage"
+        title: "Storage Quota"
     }
 }

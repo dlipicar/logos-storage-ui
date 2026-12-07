@@ -1,27 +1,23 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs
-import QtCore
 import Logos.Theme
 import Logos.Controls
-import Logos.StorageBackend 1.0
 
 // qmllint disable unqualified
 LogosStorageLayout {
     id: root
 
-    property var backend: MockBackend
+    property var backend: null
+    property var manifestsModel: null
+    property var transfersModel: null
+    property bool ready: false
 
-    readonly property bool running: backend && backend.status === StorageBackend.Running
+    signal reportError(string title, string detail)
 
-    // Fixed height of a top dashboard block, in every column count.
+    readonly property bool running: ready && backend && backend.nodeStatus === "running"
     readonly property int topBlockHeight: 465
 
-    // Responsive breakpoints for the top blocks:
-    // - wide:   Disk 40% | Upload/Download group 30% | Node/Peers group 30%
-    // - medium: Disk full width on top, the two groups 50/50 below it
-    // - narrow: every block stacked in a single column
     readonly property real topContentWidth: dashboardScroll.availableWidth
     readonly property string topMode: topContentWidth > 1250 ? "wide"
                                       : topContentWidth > 600 ? "medium" : "narrow"
@@ -34,39 +30,40 @@ LogosStorageLayout {
         : topMode === "medium" ? (topContentWidth - Theme.spacing.medium) / 2
         : topContentWidth
 
-    Settings {
-        id: settings
-        category: "Storage"
-        property string downloadFolderPath: {
-            const p = StandardPaths.standardLocations(StandardPaths.HomeLocation)[0].toString()
-            return p.startsWith("file://") ? p : "file://" + p
-        }
-    }
-
-    function isRunning() {
-        return backend && backend.status === StorageBackend.Running
-    }
-
-    Component.onCompleted: function () {
-        if (isRunning()) {
-            root.backend.fetchWidgetsData()
-        } else {
-            root.backend.start()
-        }
-    }
-
-    FileDialog {
-        id: uploadDialog
-        objectName: "uploadDialog"
-        modality: Qt.NonModal
-        onAccepted: root.backend.uploadFile(selectedFile)
-        currentFolder: StandardPaths.standardLocations(
-                           StandardPaths.HomeLocation)[0]
+    function startPowerboxUpload() {
+        if (!root.ready || !root.backend || typeof logos === "undefined" || !logos)
+            return
+        logos.request("pickFile", { title: "Select file to upload to Logos Storage" }, function (env) {
+            if (!env || !env.ok || !env.data)
+                return
+            const token = env.data.fileToken || env.data.token || ""
+            if (!token)
+                return
+            uploadWidget.beginUpload(env.data.totalBytes || 0)
+            logos.streamUpload(
+                token,
+                "storage_ui",
+                { initParams: { advertise: !!root.backend.advertise } },
+                function (result) {
+                    const cid = result && result.cid ? result.cid : ""
+                    uploadWidget.finishUpload(cid)
+                },
+                function (err) {
+                    uploadWidget.reset()
+                    root.reportError("Upload failed", (err && (err.detail || err.message || err.code)) || "unknown error")
+                },
+                function (prog) {
+                    if (prog)
+                        uploadWidget.updateProgress(prog.bytes || 0, prog.total || 0)
+                }
+            )
+        })
     }
 
     HealthIndicator {
         id: health
         backend: root.backend
+        ready: root.ready
     }
 
     LogosScrollView {
@@ -87,11 +84,13 @@ LogosStorageLayout {
                 columns: root.topMode === "wide" ? 3 : root.topMode === "medium" ? 2 : 1
 
                 DiskWidget {
+                    id: diskWidget
                     Layout.fillWidth: true
                     Layout.preferredWidth: root.diskBlockWidth
                     Layout.columnSpan: root.topMode === "medium" ? 2 : 1
                     Layout.preferredHeight: root.topBlockHeight
                     backend: root.backend
+                    ready: root.ready
                 }
 
                 ColumnLayout {
@@ -104,15 +103,15 @@ LogosStorageLayout {
                         id: downloadWidget
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        backend: root.backend
+                        transfersModel: root.transfersModel
                     }
 
                     UploadWidget {
+                        id: uploadWidget
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        backend: root.backend
                         running: root.running
-                        onUploadRequested: uploadDialog.open()
+                        onUploadRequested: root.startPowerboxUpload()
                     }
 
                     ManifestWidget {
@@ -120,6 +119,7 @@ LogosStorageLayout {
                         Layout.fillHeight: true
                         backend: root.backend
                         running: root.running
+                        onReportError: root.reportError
                     }
                 }
 
@@ -134,10 +134,10 @@ LogosStorageLayout {
                         Layout.fillWidth: true
                         Layout.preferredHeight: (thirdCol.height - thirdCol.spacing) / 3
                         backend: root.backend
-                        reachability: health.reachability
+                        ready: root.ready
+                        readiness: health.readiness
                         blinkOn: health.blinkOn
-                        downloadFolderPath: settings.downloadFolderPath
-                        onFolderPathChanged: function(path) { settings.downloadFolderPath = path }
+                        onReportError: root.reportError
                     }
 
                     PeersWidget {
@@ -152,13 +152,13 @@ LogosStorageLayout {
             ManifestTable {
                 id: manifestTable
                 Layout.fillWidth: true
-                // Fill the remaining viewport when there's room, scroll otherwise.
                 Layout.preferredHeight: Math.max(
-                    400, dashboardScroll.availableHeight - topGrid.height - Theme.spacing.medium)
+                    360, dashboardScroll.availableHeight - topGrid.height - Theme.spacing.medium)
                 backend: root.backend
+                manifestsModel: root.manifestsModel
+                transfersModel: root.transfersModel
                 running: root.running
-                downloadFolderPath: settings.downloadFolderPath
-                onDownloadRequested: downloadWidget.startLooking()
+                onReportError: root.reportError
             }
         }
     }

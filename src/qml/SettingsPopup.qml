@@ -4,167 +4,96 @@ import QtQuick.Layouts
 import Logos.Theme
 import Logos.Controls
 
-// qmllint disable unqualified
-// Chrome around SettingsForm: title, close, and the save bar that stays put
-// while the form scrolls.
 Popup {
     id: root
-
     objectName: "settingsPopup"
-
-    property var backend: MockBackend
-    property string downloadFolderPath: ""
-
-    signal folderPathChanged(string path)
-
-    // Saved, waiting for the restart that makes the node read the new values.
-    property bool restartPending: false
-
-    readonly property bool compact: root.width < 640
-
     modal: true
-    padding: 0
-    closePolicy: Popup.CloseOnEscape
     anchors.centerIn: Overlay.overlay
-    width: Math.min(920, Overlay.overlay ? Overlay.overlay.width - 48 : 920)
-    height: Math.min(680, Overlay.overlay ? Overlay.overlay.height - 48 : 680)
+    width: Math.min(540, parent ? parent.width - 40 : 520)
+    padding: Theme.spacing.large
 
-    onOpened: form.load()
+    property var backend: null
+    property bool ready: false
+    signal reportError(string title, string detail)
 
     background: Rectangle {
-        color: Theme.palette.background
-        border.color: Theme.palette.borderSecondary
-        border.width: 1
-        radius: Theme.spacing.radiusXlarge
-    }
-
-    Connections {
-        target: root.backend
-        ignoreUnknownSignals: true
-
-        function onStartCompleted() {
-            root.restartPending = false
-        }
+        color: Theme.palette.backgroundSecondary
+        border.color: Theme.palette.borderSubtle
+        radius: Theme.spacing.radiusLarge
     }
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 0
+        spacing: Theme.spacing.medium
 
         RowLayout {
             Layout.fillWidth: true
-            Layout.margins: Theme.spacing.large
-            spacing: Theme.spacing.medium
-
-            ColumnLayout {
-                Layout.fillWidth: false
-                spacing: 2
-
-                LogosText {
-                    text: "Settings"
-                    font.pixelSize: Theme.typography.titleText
-                    color: Theme.palette.text
-                }
-
-                LogosText {
-                    visible: !root.compact
-                    text: "Most changes take effect the next time the node starts."
-                    font.pixelSize: Theme.typography.secondaryText
-                    color: Theme.palette.textSecondary
-                }
-            }
-
-            Item {
-                Layout.fillWidth: true
-            }
-
-            LogosIcon {
-                Layout.alignment: Qt.AlignVCenter
-                Layout.preferredWidth: 23
-                Layout.preferredHeight: 23
-                source: Qt.resolvedUrl("assets/close-circle-line.svg")
-                color: Theme.palette.textTertiary
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.close()
-                }
-            }
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 1
-            color: Theme.palette.borderSecondary
-        }
-
-        SettingsForm {
-            id: form
-
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-
-            backend: root.backend
-            downloadFolderPath: root.downloadFolderPath
-
-            onFolderPathChanged: function (path) {
-                root.folderPathChanged(path)
-            }
-            onSaved: function (restartNeeded) {
-                if (restartNeeded)
-                    root.restartPending = true
-            }
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 1
-            color: Theme.palette.borderSecondary
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.margins: Theme.spacing.large
-            spacing: Theme.spacing.medium
-
             LogosText {
-                objectName: "restartPendingNotice"
-                Layout.fillWidth: true
-                visible: root.restartPending
-                text: root.compact ? "Restart to apply and save to disk." : "Saved. Restart the node to apply and save to disk."
-                font.pixelSize: Theme.typography.secondaryText
-                color: Theme.palette.warning
-                elide: Text.ElideRight
-            }
-
-            LogosText {
-                objectName: "unsavedNotice"
-                Layout.fillWidth: true
-                visible: form.dirty && !root.restartPending
-                text: {
-                    if (!form.restartRequired)
-                        return "Unsaved changes"
-                    return root.compact ? "Unsaved — needs a restart" : "Unsaved changes — the node must restart to apply them."
-                }
-                font.pixelSize: Theme.typography.secondaryText
-                color: form.restartRequired ? Theme.palette.warning : Theme.palette.textSecondary
-                elide: Text.ElideRight
-            }
-
-            Item {
+                text: "Node Runtime Controls"
+                font.pixelSize: Theme.typography.subtitleText
+                font.weight: Theme.typography.weightBold
                 Layout.fillWidth: true
             }
-
             LogosButton {
-                radius: Theme.spacing.radiusLarge
-                objectName: "saveButton"
-                text: "Save"
-                variant: LogosButton.Variant.Primary
-                implicitHeight: 40
-                implicitWidth: root.compact ? 90 : 130
-                enabled: form.dirty && form.valid
-                onClicked: form.save()
+                text: "Close"
+                compact: true
+                onClicked: root.close()
+            }
+        }
+
+        LogosText {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: Theme.palette.textSecondary
+            font.pixelSize: Theme.typography.secondaryText
+            text: "Node configuration is managed by Logos Core Runtime Control. Use these controls to adjust log verbosity or dial a peer directly."
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spacing.small
+
+            LogosText { text: "Log level:" }
+            LogosComboBox {
+                id: logLevelBox
+                Layout.fillWidth: true
+                model: ["trace", "debug", "info", "notice", "warn", "error", "fatal"]
+                currentIndex: Math.max(0, model.indexOf(root.backend ? (root.backend.logLevel || "info") : "info"))
+            }
+            LogosButton {
+                text: "Apply"
+                compact: true
+                enabled: root.ready
+                onClicked: {
+                    logos.watch(
+                        root.backend.setLogLevel({ level: logLevelBox.currentText }),
+                        function () {},
+                        function (err) { root.reportError("Log level failed", err.detail || err.message || err.code || "") }
+                    )
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spacing.small
+
+            LogosTextField {
+                id: peerIdField
+                Layout.fillWidth: true
+                placeholderText: "Peer ID to connect"
+            }
+            LogosButton {
+                text: "Connect"
+                compact: true
+                enabled: root.ready && peerIdField.text.trim() !== ""
+                onClicked: {
+                    logos.watch(
+                        root.backend.connectPeer({ peer_id: peerIdField.text.trim() }),
+                        function () { peerIdField.text = "" },
+                        function (err) { root.reportError("Connect peer failed", err.detail || err.message || err.code || "") }
+                    )
+                }
             }
         }
     }

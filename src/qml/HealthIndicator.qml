@@ -1,18 +1,15 @@
 import QtQuick
-import Logos.StorageBackend 1.0
 
 QtObject {
     id: root
 
-    property var backend: MockBackend
+    property var backend: null
+    property bool ready: false
     property bool blinkOn: true
     readonly property int checkIntervalMs: 30000
 
-    // AutoNAT verdict on the running node: "Reachable", "NotReachable" or
-    // "Unknown" while it has no answer yet.
-    readonly property string reachability: root.backend ? root.backend.natReachability : "Unknown"
+    readonly property string readiness: ready && backend ? (backend.readiness || "offline") : "offline"
 
-    // 600 ms blink toggle
     property Timer blinkTimer: Timer {
         interval: 600
         repeat: true
@@ -20,15 +17,14 @@ QtObject {
         onTriggered: root.blinkOn = !root.blinkOn
     }
 
-    // Peers and reachability refresh while running
     property Timer checkTimer: Timer {
         interval: root.checkIntervalMs
         repeat: true
-        running: root.backend !== null && root.backend.status === StorageBackend.Running
-        triggeredOnStart: true
+        running: root.ready && root.backend !== null && root.backend.nodeStatus === "running"
+        triggeredOnStart: false
         onTriggered: function () {
-            if (root.backend) {
-                root.backend.refreshNodeStatus()
+            if (root.backend && typeof logos !== "undefined" && logos) {
+                logos.watch(root.backend.refreshStatus(), function () {}, function () {})
             }
         }
     }

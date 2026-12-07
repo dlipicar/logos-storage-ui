@@ -1,27 +1,16 @@
 {
   "name": "storage_ui",
   "display_name": "Storage",
-  "version": "3.1.0",
+  "version": "4.0.0",
+  "author": "Logos Core Team",
   "type": "ui_qml",
-  "interface": "universal",
+  "backend": "module",
+  "backend_module": "storage_ui_backend",
+  "placement": "sandbox",
+  "permissions": [],
   "category": "storage",
-  "description": "Storage interface for the Logos application",
-  "main": "storage_ui_plugin",
+  "description": "Logos Storage UI for Logos Basecamp on logos-core-nim (sandboxed Qt-free C++20 backend)",
   "icon": "src/icons/storage.png",
-  "view": "qml/Main.qml",
-  "dependencies": ["storage_module"],
-  "codegen": {
-    "rep": "src/StorageBackend.rep",
-    "backend_class": "StorageBackend",
-    "backend_header": "StorageBackend.h"
-  },
-
-  "nix": {
-    "packages": {
-      "build": [],
-      "runtime": ["qt6.qtdeclarative", "zstd", "abseil-cpp"]
-    },
-    "external_libraries": [],
-    "cmake": { "find_packages": [], "extra_sources": [] }
-  }
+  "view": "src/qml/Main.qml",
+  "dependencies": ["storage_module"]
 }

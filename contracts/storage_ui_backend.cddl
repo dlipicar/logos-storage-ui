@@ -1,0 +1,468 @@
+; -- metadata --
+_module = "storage_ui_backend"
+
+; storage_ui_backend: Sandboxed Qt-free C++20 UI backend for Logos Storage
+; (`logos-storage-ui` v2 on `logos-core-nim` / `logos-sdk-cpp`).
+;
+; Runs inside `logos-module-host` with `placement: "sandbox"`, `permissions: []`.
+; Communicates exclusively with `storage_module` v2 (frozen root
+; `21c2461c37aef74bf882f13d77254f328275215a3225323b5b2953b415f5cf28`) over
+; authorized Logos Core Runtime routes.
+;
+; Conformance:
+;   - [BC-C3] / IFC §1.5: All `*_event` declarations have map-valued bodies,
+;     <= 128 ASCII bytes, and zero `_sensitive` fields.
+;   - [Owner Row 63 / D6]: Legacy `init(jsonConfig)` and `destroy()` are removed;
+;     module lifecycle and configuration are owned by Runtime Control.
+;   - [AD-7]: Sandboxed chunked upload/download (`upload_init` -> `upload_chunk`
+;     -> `upload_finalize` and `download_init` -> `download_chunk` ->
+;     `download_finalize`) integrates with Basecamp's `logos.streamUpload` Powerbox
+;     with `permissions: []`, alongside path-based `upload_file` / `download_to_file`
+;     (with invocation-scoped progress events) for configured `import_roots` /
+;     `export_roots`.
+
+; -- common types --
+
+storage_ui.failure = {
+  code: tstr .size (1..64),
+  ? detail: tstr .size (1..512),
+}
+
+storage_ui.cid = tstr .size (1..128)
+storage_ui.session = tstr .size (1..128)
+storage_ui.peer_id = tstr .size (1..128)
+storage_ui.multiaddr = tstr .size (1..256)
+storage_ui.name_key = tstr .size (1..128)
+storage_ui.name_label = tstr .size (1..256)
+
+storage_ui.node_status = "stopped" / "starting" / "running" / "stopping" / "error"
+storage_ui.readiness = "starting" / "ready" / "offline"
+storage_ui.log_level = "trace" / "debug" / "info" / "notice" / "warn" / "error" / "fatal"
+storage_ui.transfer_kind = "upload" / "download" / "fetch"
+storage_ui.transfer_status = "active" / "completed" / "cancelled" / "failed"
+
+storage_ui.log_topic_level = {
+  topic: tstr .size (1..64),
+  level: storage_ui.log_level,
+}
+
+storage_ui.routing_peer = {
+  peer_id: storage_ui.peer_id,
+  addrs: [* storage_ui.multiaddr],
+  last_seen_ms: uint64,
+}
+
+; -- view state --
+
+storage_ui.get_view_state_request = {}
+
+storage_ui.get_view_state_response = {
+  node_status: storage_ui.node_status,
+  readiness: storage_ui.readiness,
+  peers: uint32,
+  peer_id: tstr .size (0..128),
+  spr: tstr .size (0..2048),
+  data_dir: tstr .size (0..4096),
+  library_version: tstr .size (0..128),
+  module_version: tstr .size (0..64),
+  ui_version: tstr .size (0..64),
+  total_blocks: uint64,
+  quota_max_bytes: uint64,
+  quota_used_bytes: uint64,
+  quota_reserved_bytes: uint64,
+  advertise: bool,
+  log_level: storage_ui.log_level,
+  last_error: tstr .size (0..512),
+}
+
+storage_ui.view_state_changed_event = {
+  ? node_status: storage_ui.node_status,
+  ? readiness: storage_ui.readiness,
+  ? peers: uint32,
+  ? peer_id: tstr .size (0..128),
+  ? spr: tstr .size (0..2048),
+  ? data_dir: tstr .size (0..4096),
+  ? library_version: tstr .size (0..128),
+  ? module_version: tstr .size (0..64),
+  ? ui_version: tstr .size (0..64),
+  ? total_blocks: uint64,
+  ? quota_max_bytes: uint64,
+  ? quota_used_bytes: uint64,
+  ? quota_reserved_bytes: uint64,
+  ? advertise: bool,
+  ? log_level: storage_ui.log_level,
+  ? last_error: tstr .size (0..512),
+}
+
+; -- reactive list models (lcn_ui_model.cddl + CborListSource) --
+
+storage_ui.manifest_row = {
+  cid: storage_ui.cid,
+  tree_cid: storage_ui.cid,
+  dataset_size: uint64,
+  filename: tstr .size (0..255),
+  mimetype: tstr .size (0..255),
+  advertised: bool,
+}
+
+storage_ui.manifests_snapshot_request = {
+  ? offset: uint32,
+  ? limit: uint32,
+}
+
+storage_ui.manifests_snapshot_response = {
+  revision: uint64,
+  total: uint32,
+  rows: [* storage_ui.manifest_row],
+}
+
+storage_ui.manifests_delta_op =
+  { op: "reset", rows: [* storage_ui.manifest_row], total: uint32 } /
+  { op: "insert", index: uint32, rows: [* storage_ui.manifest_row] } /
+  { op: "update", index: uint32, rows: [* storage_ui.manifest_row], ? changed_fields: [* lcn_ui.field_name] } /
+  lcn_ui.remove_op
+
+storage_ui.manifests_delta_event = {
+  prev_revision: uint64,
+  new_revision: uint64,
+  ops: [* storage_ui.manifests_delta_op],
+}
+
+storage_ui.transfer_row = {
+  transfer_id: tstr .size (1..128),
+  kind: storage_ui.transfer_kind,
+  status: storage_ui.transfer_status,
+  cid: tstr .size (0..128),
+  filename: tstr .size (0..255),
+  bytes_done: uint64,
+  bytes_total: uint64,
+  detail: tstr .size (0..256),
+}
+
+storage_ui.transfers_snapshot_request = {
+  ? offset: uint32,
+  ? limit: uint32,
+}
+
+storage_ui.transfers_snapshot_response = {
+  revision: uint64,
+  total: uint32,
+  rows: [* storage_ui.transfer_row],
+}
+
+storage_ui.transfers_delta_op =
+  { op: "reset", rows: [* storage_ui.transfer_row], total: uint32 } /
+  { op: "insert", index: uint32, rows: [* storage_ui.transfer_row] } /
+  { op: "update", index: uint32, rows: [* storage_ui.transfer_row], ? changed_fields: [* lcn_ui.field_name] } /
+  lcn_ui.remove_op
+
+storage_ui.transfers_delta_event = {
+  prev_revision: uint64,
+  new_revision: uint64,
+  ops: [* storage_ui.transfers_delta_op],
+}
+
+; -- events (invocation-scoped progress & backend errors) --
+
+storage_ui.upload_progress_event = {
+  bytes: uint64,
+  ? total: uint64,
+}
+
+storage_ui.download_progress_event = {
+  bytes: uint64,
+  ? total: uint64,
+}
+
+storage_ui.error_event = {
+  code: tstr .size (1..64),
+  message: tstr .size (1..512),
+}
+
+; -- node control & diagnostics --
+
+storage_ui.start_node_request = {}
+
+storage_ui.start_node_response =
+  { readiness: storage_ui.readiness } /
+  { failure: storage_ui.failure }
+
+storage_ui.stop_node_request = {
+  ? drain_ms: uint32,
+}
+
+storage_ui.stop_node_response =
+  { drained: uint32, cancelled: uint32, discovery_stopped: bool } /
+  { failure: storage_ui.failure }
+
+storage_ui.refresh_status_request = {}
+
+storage_ui.refresh_status_response =
+  {
+    node_status: storage_ui.node_status,
+    readiness: storage_ui.readiness,
+    peers: uint32,
+    total_blocks: uint64,
+    quota_max_bytes: uint64,
+    quota_used_bytes: uint64,
+    quota_reserved_bytes: uint64,
+    manifests_total: uint32,
+  } /
+  { failure: storage_ui.failure }
+
+storage_ui.get_debug_info_request = {}
+
+storage_ui.get_debug_info_response =
+  {
+    peer_id: tstr .size (0..128),
+    addrs: [* storage_ui.multiaddr],
+    spr: tstr .size (0..2048),
+    routing_peers: [* storage_ui.routing_peer],
+  } /
+  { failure: storage_ui.failure }
+
+storage_ui.set_log_level_request = {
+  level: storage_ui.log_level,
+  ? topics: [* storage_ui.log_topic_level],
+}
+
+storage_ui.set_log_level_response =
+  { level: storage_ui.log_level } /
+  { failure: storage_ui.failure }
+
+storage_ui.connect_peer_request = {
+  peer_id: storage_ui.peer_id,
+  ? addrs: [* storage_ui.multiaddr],
+}
+
+storage_ui.connect_peer_response =
+  { connected: bool } /
+  { failure: storage_ui.failure }
+
+; -- sandboxed chunked upload / download (Powerbox permissions: []) --
+
+storage_ui.upload_init_request = {
+  ? filename: tstr .size (1..255),
+  ? mimetype: tstr .size (1..255),
+  ? chunk_size: uint32,
+  ? advertise: bool,
+}
+
+storage_ui.upload_init_response =
+  { session: storage_ui.session } /
+  { failure: storage_ui.failure }
+
+storage_ui.upload_chunk_request = {
+  session: storage_ui.session,
+  data: bstr .size (1..1048576),
+}
+
+storage_ui.upload_chunk_response =
+  { bytes: uint64 } /
+  { failure: storage_ui.failure }
+
+storage_ui.upload_finalize_request = {
+  session: storage_ui.session,
+}
+
+storage_ui.upload_finalize_response =
+  { cid: storage_ui.cid, locator: bstr .size (1..4096) } /
+  { failure: storage_ui.failure }
+
+storage_ui.upload_cancel_request = {
+  session: storage_ui.session,
+}
+
+storage_ui.upload_cancel_response =
+  { cancelled: bool } /
+  { failure: storage_ui.failure }
+
+storage_ui.download_init_request = {
+  cid: storage_ui.cid,
+  ? local: bool,
+  ? private: bool,
+}
+
+storage_ui.download_init_response =
+  { session: storage_ui.session, size: uint64 } /
+  { failure: storage_ui.failure }
+
+storage_ui.download_chunk_request = {
+  session: storage_ui.session,
+  ? max: uint32,
+}
+
+storage_ui.download_chunk_response =
+  { data: bstr .size (0..1048576), eof: bool } /
+  { failure: storage_ui.failure }
+
+storage_ui.download_finalize_request = {
+  session: storage_ui.session,
+}
+
+storage_ui.download_finalize_response =
+  { finalized: bool, bytes: uint64 } /
+  { failure: storage_ui.failure }
+
+storage_ui.download_cancel_request = {
+  session: storage_ui.session,
+}
+
+storage_ui.download_cancel_response =
+  { cancelled: bool } /
+  { failure: storage_ui.failure }
+
+; -- configured import_roots / export_roots file transfers (with publish_scoped progress) --
+
+storage_ui.upload_file_request = {
+  path: tstr .size (1..4096),
+  ? chunk_size: uint32,
+  ? advertise: bool,
+}
+
+storage_ui.upload_file_response =
+  { cid: storage_ui.cid, locator: bstr .size (1..4096) } /
+  { failure: storage_ui.failure }
+
+storage_ui.download_to_file_request = {
+  cid: storage_ui.cid,
+  path: tstr .size (1..4096),
+  ? local: bool,
+  ? private: bool,
+  ? chunk_size: uint32,
+}
+
+storage_ui.download_to_file_response =
+  { bytes: uint64 } /
+  { failure: storage_ui.failure }
+
+; -- manifest & store operations --
+
+storage_ui.download_manifest_request = {
+  cid: storage_ui.cid,
+  ? private: bool,
+}
+
+storage_ui.download_manifest_response =
+  {
+    cid: storage_ui.cid,
+    tree_cid: storage_ui.cid,
+    dataset_size: uint64,
+    block_size: uint32,
+    ? filename: tstr .size (1..255),
+    ? mimetype: tstr .size (1..255),
+  } /
+  { failure: storage_ui.failure }
+
+storage_ui.exists_request = {
+  cid: storage_ui.cid,
+}
+
+storage_ui.exists_response =
+  { exists: bool } /
+  { failure: storage_ui.failure }
+
+storage_ui.remove_request = {
+  cid: storage_ui.cid,
+}
+
+storage_ui.remove_response =
+  { removed: "block" / "dataset" } /
+  { failure: storage_ui.failure }
+
+storage_ui.fetch_request = {
+  cid: storage_ui.cid,
+  ? private: bool,
+}
+
+storage_ui.fetch_response =
+  { download_id: uint64 } /
+  { failure: storage_ui.failure }
+
+storage_ui.fetch_status_request = {
+  cid: storage_ui.cid,
+  download_id: uint64,
+}
+
+storage_ui.fetch_status_response =
+  { blocks_done: uint64, blocks_total: uint64, done: bool } /
+  { failure: storage_ui.failure }
+
+storage_ui.fetch_cancel_request = {
+  cid: storage_ui.cid,
+  download_id: uint64,
+}
+
+storage_ui.fetch_cancel_response =
+  { cancelled: bool } /
+  { failure: storage_ui.failure }
+
+storage_ui.get_advertise_request = {
+  cid: storage_ui.cid,
+}
+
+storage_ui.get_advertise_response =
+  { advertise: bool } /
+  { failure: storage_ui.failure }
+
+storage_ui.set_advertise_request = {
+  cid: storage_ui.cid,
+  advertise: bool,
+}
+
+storage_ui.set_advertise_response =
+  { advertise: bool } /
+  { failure: storage_ui.failure }
+
+; -- Storage Name Service (SNS, G480) --
+
+storage_ui.name_publish_request = {
+  label: storage_ui.name_label,
+  cid: storage_ui.cid,
+  ? seqnum: uint64,
+}
+
+storage_ui.name_publish_response =
+  { name_key: storage_ui.name_key } /
+  { failure: storage_ui.failure }
+
+storage_ui.name_stop_publishing_request = {
+  label: storage_ui.name_label,
+}
+
+storage_ui.name_stop_publishing_response =
+  { stopped: bool } /
+  { failure: storage_ui.failure }
+
+storage_ui.name_refresh_request = {
+  name_key: storage_ui.name_key,
+}
+
+storage_ui.name_refresh_response =
+  { refreshed: bool } /
+  { failure: storage_ui.failure }
+
+storage_ui.name_resolve_request = {
+  name_key: storage_ui.name_key,
+}
+
+storage_ui.name_resolve_response =
+  { found: bool, ? cid: storage_ui.cid } /
+  { failure: storage_ui.failure }
+
+storage_ui.name_is_key_request = {
+  name_key: tstr .size (0..256),
+}
+
+storage_ui.name_is_key_response =
+  { is_key: bool } /
+  { failure: storage_ui.failure }
+
+storage_ui.name_resolve_key_request = {
+  peer_id: storage_ui.peer_id,
+  label: storage_ui.name_label,
+}
+
+storage_ui.name_resolve_key_response =
+  { found: bool, ? cid: storage_ui.cid } /
+  { failure: storage_ui.failure }

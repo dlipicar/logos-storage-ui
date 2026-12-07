@@ -14,14 +14,10 @@ LogosFrame {
     implicitWidth: 320
     implicitHeight: 300
 
-    property var backend: MockBackend
+    property var backend: null
     property bool running: false
-    property int peers: 0
+    readonly property int peers: running && backend ? Number(backend.peers || 0) : 0
     property int maxPeers: 20
-
-    onRunningChanged: {
-        if (!running) root.peers = 0
-    }
 
     ColumnLayout {
         anchors.top: parent.top
@@ -42,8 +38,7 @@ LogosFrame {
             Layout.alignment: Qt.AlignHCenter
             arcScale: 1.9
             arcOffsetY: 35
-            fraction: root.maxPeers > 0 ? Math.min(root.peers / root.maxPeers,
-                                                   1.0) : 0
+            fraction: root.maxPeers > 0 ? Math.min(root.peers / root.maxPeers, 1.0) : 0
             fillColor: Theme.palette.primary
             trackColor: Theme.palette.border
 
@@ -64,14 +59,6 @@ LogosFrame {
                     Layout.alignment: Qt.AlignHCenter
                 }
             }
-
-            Connections {
-                target: root.backend
-
-                function onPeersUpdated(peers) {
-                    root.peers = peers
-                }
-            }
         }
 
         RowLayout {
@@ -84,8 +71,6 @@ LogosFrame {
                 Layout.preferredHeight: 20
                 source: root.peers > 0 ? LogosIcons.check : LogosIcons.warning
                 color: root.peers > 0 ? Theme.palette.success : Theme.palette.error
-                // The DS glyphs are dark; colorization preserves luminance, so
-                // they need normalizing before they take the tint.
                 brightness: 1.0
             }
 

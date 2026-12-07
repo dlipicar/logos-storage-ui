@@ -15,53 +15,47 @@ LogosFrame {
     implicitHeight: 120
     padding: isUploading || isDone ? 0 : Theme.spacing.medium
 
-    property var backend: MockBackend
     property bool running: false
     property real totalBytes: 0
     property real uploadedBytes: 0
     property string uploadedCid: ""
-    readonly property bool isUploading: uploadProgress > 0
-                                        && uploadProgress < 100
-    readonly property bool isDone: uploadProgress >= 100
+    property bool active: false
     readonly property int uploadProgress: {
-        if (totalBytes <= 0) {
-            return 0
-        }
+        if (totalBytes <= 0)
+            return active ? 10 : 0
         return Math.min(Math.round(uploadedBytes / totalBytes * 100), 100)
     }
+    readonly property bool isUploading: active && uploadProgress < 100
+    readonly property bool isDone: uploadedCid !== ""
 
     signal uploadRequested
+
+    function beginUpload(total) {
+        root.totalBytes = total || 0
+        root.uploadedBytes = 0
+        root.uploadedCid = ""
+        root.active = true
+    }
+
+    function updateProgress(bytes, total) {
+        root.uploadedBytes = bytes || 0
+        if (total && total > 0)
+            root.totalBytes = total
+    }
+
+    function finishUpload(cid) {
+        root.active = false
+        root.uploadedBytes = root.totalBytes
+        root.uploadedCid = cid || ""
+    }
 
     function reset() {
         root.totalBytes = 0
         root.uploadedBytes = 0
         root.uploadedCid = ""
+        root.active = false
     }
 
-    Connections {
-        target: root.backend
-
-        function onUploadStarted(totalBytes) {
-            root.totalBytes = totalBytes
-            root.uploadedBytes = 0
-            root.uploadedCid = ""
-        }
-
-        function onUploadChunk(len) {
-            root.uploadedBytes += len
-        }
-
-        function onUploadCompleted(cid) {
-            root.uploadedBytes = root.totalBytes
-            root.uploadedCid = cid
-        }
-
-        function onError(message) {
-            root.reset()
-        }
-    }
-
-    // ── Idle ──────────────────────────────────────────────────────────────────
     ColumnLayout {
         anchors.top: parent.top
         anchors.left: parent.left
@@ -69,10 +63,6 @@ LogosFrame {
         anchors.bottom: uploadBottomTitle.top
         visible: !root.isUploading && !root.isDone
         opacity: root.running ? 1.0 : 0.4
-
-        Behavior on opacity {
-            NumberAnimation { duration: 200 }
-        }
 
         Rectangle {
             Layout.fillWidth: true
@@ -84,49 +74,66 @@ LogosFrame {
 
             RowLayout {
                 anchors.fill: parent
+                anchors.margins: Theme.spacing.small
 
                 ColumnLayout {
-                    Layout.alignment: Qt.AlignTop
-                    Layout.fillHeight: false
+                    Layout.fillWidth: true
                     spacing: Theme.spacing.tiny
 
                     RowLayout {
-                        Layout.topMargin: Theme.spacing.small
-                        Layout.leftMargin: Theme.spacing.small
-                        Layout.fillHeight: false
-
-                        LogosText {
-                            text: "Click to"
-                            color: Theme.palette.text
-                        }
-
-                        LogosText {
-                            text: "browse"
-                            color: Theme.palette.primary
-                        }
+                        LogosText { text: "Click to"; color: Theme.palette.text }
+                        LogosText { text: "browse"; color: Theme.palette.primary }
                     }
-
                     LogosText {
-                        Layout.leftMargin: Theme.spacing.small
-                        text: "Up to 1 file"
+                        text: "Sandboxed chunked upload"
                         color: Theme.palette.textMuted
+                        font.pixelSize: Theme.typography.secondaryText
                     }
-                }
-
-                Item {
-                    Layout.fillWidth: true
                 }
 
                 LogosIcon {
-                    Layout.alignment: Qt.AlignTop
-                    Layout.topMargin: Theme.spacing.tiny
-                    Layout.rightMargin: Theme.spacing.tiny
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 40
+                    Layout.preferredWidth: 36
+                    Layout.preferredHeight: 36
                     source: Qt.resolvedUrl("assets/folder-upload-line.svg")
                     color: Theme.palette.textTertiary
                 }
             }
+
+            MouseArea {
+                anchors.fill: parent
+                enabled: root.running
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.uploadRequested()
+            }
+        }
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.margins: Theme.spacing.medium
+        visible: root.isUploading || root.isDone
+        spacing: Theme.spacing.small
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            LogosText {
+                text: root.isDone ? "Upload complete" : ("Uploading " + root.uploadProgress + "%")
+                color: Theme.palette.text
+                font.weight: Theme.typography.weightBold
+            }
+            LogosText {
+                text: root.isDone ? root.uploadedCid : (root.uploadedBytes + " / " + root.totalBytes + " B")
+                color: Theme.palette.textSecondary
+                elide: Text.ElideMiddle
+                Layout.fillWidth: true
+            }
+        }
+
+        LogosButton {
+            visible: root.isDone
+            text: "Done"
+            compact: true
+            onClicked: root.reset()
         }
     }
 
@@ -139,153 +146,5 @@ LogosFrame {
         visible: !root.isUploading && !root.isDone
         color: Theme.palette.textSecondary
         hasSeparator: false
-    }
-
-    Rectangle {
-        anchors.left: parent.left
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        width: parent.width * (root.uploadProgress / 100.0)
-        radius: Theme.spacing.radiusLarge
-        clip: true
-        opacity: (root.isUploading || root.isDone) ? 1.0 : 0.0
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop {
-                position: 0.0
-                color: Theme.palette.accentOrange
-            }
-            GradientStop {
-                position: 0.70
-                color: Theme.palette.accentOrangeMid
-            }
-            GradientStop {
-                position: 1.0
-                color: Theme.palette.accentOrangeDeep
-            }
-        }
-        visible: root.isUploading || root.isDone
-
-        Rectangle {
-            anchors.fill: parent
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0;  color: Theme.palette.colors.getColor(Theme.palette.backgroundBlack, 0.53) }
-                GradientStop { position: 0.35; color: Theme.palette.colors.getColor(Theme.palette.backgroundBlack, 0.53) }
-                GradientStop { position: 0.55; color: Theme.palette.colors.getColor(Theme.palette.backgroundBlack, 0.40) }
-                GradientStop { position: 0.72; color: Theme.palette.colors.getColor(Theme.palette.backgroundBlack, 0.20) }
-                GradientStop { position: 0.88; color: Theme.palette.colors.getColor(Theme.palette.backgroundBlack, 0.07) }
-                GradientStop { position: 1.0;  color: Theme.palette.colors.getColor(Theme.palette.backgroundBlack, 0.0) }
-            }
-        }
-
-        Behavior on width {
-            NumberAnimation {
-                duration: 200
-                easing.type: Easing.OutCubic
-            }
-        }
-        Behavior on opacity {
-            NumberAnimation {
-                duration: 300
-            }
-        }
-    }
-
-    ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: Theme.spacing.medium
-        Layout.alignment: Qt.AlignTop
-        visible: root.isUploading || root.isDone
-
-        RowLayout {
-            LogosText {
-                text: "CID"
-                font.pixelSize: Theme.typography.primaryText
-                color: Theme.palette.text
-                visible: root.uploadedCid != ""
-            }
-
-            Item {
-                Layout.fillWidth: true
-            }
-
-            LogosIcon {
-                source: Qt.resolvedUrl("assets/close-circle-line.svg")
-                color: Theme.palette.text
-                Layout.preferredWidth: 23
-                Layout.preferredHeight: 23
-                visible: root.isDone
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.reset()
-                }
-            }
-        }
-
-        Rectangle {
-            id: cidBox
-            Layout.fillWidth: true
-            Layout.preferredHeight: 30
-            radius: Theme.spacing.radiusSmall
-            opacity: 0.8
-
-            color: Theme.palette.backgroundInset
-
-            LogosText {
-                id: cidText
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.left: parent.left
-                anchors.leftMargin: Theme.spacing.small
-                anchors.right: copyIcon.left
-                anchors.rightMargin: Theme.spacing.small
-                text: root.uploadedCid
-                font.pixelSize: Theme.typography.primaryText
-                color: Theme.palette.text
-                horizontalAlignment: Text.AlignHLeft
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
-            }
-
-            LogosCopyButton {
-                id: copyIcon
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.right: parent.right
-                anchors.rightMargin: Theme.spacing.small
-                value: root.uploadedCid
-                flat: true
-            }
-        }
-
-        RowLayout {
-            LogosText {
-                text: root.isUploading ? "Uploading..." : "Complete"
-                font.pixelSize: Theme.typography.subtitleText
-                color: Theme.palette.text
-                visible: root.isUploading || root.isDone
-            }
-
-            Item {
-                Layout.fillWidth: true
-            }
-
-            LogosText {
-                text: root.uploadProgress + "%"
-                font.pixelSize: Theme.typography.subtitleText
-                font.weight: Theme.typography.weightBold
-                color: Theme.palette.text
-                visible: root.isUploading || root.isDone
-            }
-        }
-    }
-
-    MouseArea {
-        objectName: "uploadButton"
-        anchors.fill: parent
-        cursorShape: root.running ? Qt.PointingHandCursor : Qt.ArrowCursor
-        enabled: !root.isUploading && !root.isDone && root.running
-        onClicked: root.uploadRequested()
     }
 }

@@ -13,38 +13,60 @@ LogosFrame {
     implicitWidth: 300
     implicitHeight: 120
 
-    property var backend: MockBackend
+    property var backend: null
     property bool running: false
-    property bool enabled: true
     property bool isPrivate: false
-    // Name keys the node is resolving in the DHT.
-    property var resolving: ({})
+    property bool busy: false
+    signal reportError(string title, string detail)
 
-    function setResolving(nameKey, on) {
-        var r = Object.assign({}, root.resolving)
-        if (on) {
-            r[nameKey] = true
-        } else {
-            delete r[nameKey]
-        }
-        root.resolving = r
-    }
-
-    Connections {
-        target: root.backend
-        ignoreUnknownSignals: true
-
-        function onNameResolveStarted(nameKey) {
-            root.setResolving(nameKey, true)
-        }
-
-        function onNameResolved(nameKey, cid) {
-            root.setResolving(nameKey, false)
-        }
-
-        function onNameResolveFailed(nameKey, error) {
-            root.setResolving(nameKey, false)
-        }
+    function submitFetch() {
+        const input = cidInput.text.trim()
+        if (!input || !root.backend || typeof logos === "undefined" || !logos)
+            return
+        root.busy = true
+        logos.watch(
+            root.backend.nameIsKey({ name_key: input }),
+            function (res) {
+                if (res && res.is_key) {
+                    logos.watch(
+                        root.backend.nameResolve({ name_key: input }),
+                        function (resolved) {
+                            if (resolved && resolved.found && resolved.cid) {
+                                logos.watch(
+                                    root.backend.downloadManifest({ cid: resolved.cid, private: root.isPrivate }),
+                                    function () { root.busy = false },
+                                    function (err) {
+                                        root.busy = false
+                                        root.reportError("Manifest fetch failed", err.detail || err.message || err.code || "")
+                                    }
+                                )
+                            } else {
+                                root.busy = false
+                                root.reportError("Name not found", "No CID published for " + input)
+                            }
+                        },
+                        function (err) {
+                            root.busy = false
+                            root.reportError("Name resolve failed", err.detail || err.message || err.code || "")
+                        }
+                    )
+                } else {
+                    logos.watch(
+                        root.backend.downloadManifest({ cid: input, private: root.isPrivate }),
+                        function () { root.busy = false },
+                        function (err) {
+                            root.busy = false
+                            root.reportError("Manifest fetch failed", err.detail || err.message || err.code || "")
+                        }
+                    )
+                }
+            },
+            function (err) {
+                root.busy = false
+                root.reportError("Lookup failed", err.detail || err.message || err.code || "")
+            }
+        )
+        cidInput.text = ""
     }
 
     RowLayout {
@@ -59,26 +81,21 @@ LogosFrame {
             id: cidInput
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignTop
-            placeholderText: "CID or name key"
-            enabled: root.running
+            placeholderText: "CID or SNS name key"
+            enabled: root.running && !root.busy
             background: CardFieldBackground {}
         }
 
         LogosButton {
             radius: Theme.spacing.radiusLarge
-            text: "Fetch"
-            implicitWidth: 100
-            implicitHeight: 42
+            text: root.busy ? "…" : "Fetch"
+            implicitWidth: 96
+            implicitHeight: 40
             variant: LogosButton.Variant.Secondary
             background: CardButtonBackground {}
             Layout.alignment: Qt.AlignTop
-            // The table shows the name keys being resolved: only the same key waits.
-            enabled: cidInput.text.length > 0 && root.running && root.enabled
-                     && !root.resolving[cidInput.text.trim()]
-            onClicked: {
-                root.backend.fetchManifestOrName(cidInput.text, root.isPrivate && root.backend.mixRunning)
-                cidInput.text = ""
-            }
+            enabled: cidInput.text.trim().length > 0 && root.running && !root.busy
+            onClicked: root.submitFetch()
         }
     }
 
@@ -97,9 +114,8 @@ LogosFrame {
         anchors.right: parent.right
         y: bottomTitle.y + bottomTitle.labelCenterY - height / 2
         text: "Private"
-        // Mix carries private transfers.
-        enabled: root.backend.mixRunning
-        checked: root.isPrivate && root.backend.mixRunning
+        enabled: root.running
+        checked: root.isPrivate
         onToggled: root.isPrivate = checked
     }
 }

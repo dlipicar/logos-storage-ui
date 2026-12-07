@@ -1,167 +1,73 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtCore
 import Logos.Theme
-import Logos.StorageBackend 1.0
 
-// Application flow overview:
-// On startup, the onboarding screen is shown by default.
-// If the storage replica is valid (logos.viewModuleReadyChanged) and onboarding
-// is already complete, the onboarding screen is immediately replaced by the
-// storageComponent.
-// Onboarding offers two choices, both ending on the download folder step,
-// which marks onboarding as complete and hands over to the storageComponent:
-//   1. Guided   : the node runs on the default configuration.
-//   2. Advanced : the user reviews the node configuration first.
+// Logos Storage UI v2 — bound to sandboxed `storage_ui_backend` via LogosQmlBridge v2.
+// Lifecycle and module configuration are owned by Runtime Control (Owner Row 63 / D6).
 Item {
     id: root
-    implicitWidth: 800
-    implicitHeight: 600
+    objectName: "storageUiRoot"
+    implicitWidth: 960
+    implicitHeight: 640
     Layout.fillWidth: true
     Layout.fillHeight: true
 
-    QtObject {
-        id: d
-        readonly property var backend: typeof logos !== "undefined" && logos ? logos.module(mod) : null
-        readonly property string mod: "storage_ui"
-
-        // A stop that fails never emits stopCompleted, so a handler connected
-        // for the occasion would outlive it and hijack the user's next stop.
-        property bool awaitingOnboardingRestart: false
-    }
+    readonly property string moduleName: "storage_ui"
+    readonly property var backend: typeof logos !== "undefined" && logos ? logos.module(moduleName) : null
+    readonly property var manifestsModel: typeof logos !== "undefined" && logos
+        ? logos.model(moduleName, "manifests", true) : null
+    readonly property var transfersModel: typeof logos !== "undefined" && logos
+        ? logos.model(moduleName, "transfers", true) : null
+    property bool ready: backend !== null && typeof logos !== "undefined" && logos
+        ? logos.isViewModuleReady(moduleName) : false
 
     Connections {
         target: typeof logos !== "undefined" && logos ? logos : null
         ignoreUnknownSignals: true
 
-        // When the onboarding is completed, the storeComponent
-        // replaces the stackView item immediatly and starts the node.
-        function onViewModuleReadyChanged(moduleName, ready) {
-            if (moduleName !== d.mod || !ready)
+        function onViewModuleReadyChanged(mod, isReady) {
+            if (mod !== root.moduleName)
                 return
-            if (settings.onboardingCompleted && d.backend) {
-                stackView.replace(storageComponent, StackView.Immediate)
+            root.ready = isReady && root.backend !== null
+            if (root.ready) {
+                logos.watch(root.backend.refreshStatus(), function () {}, function (err) {
+                    errorToast.show("Status refresh failed", err.detail || err.message || err.code || "")
+                })
             }
+        }
+
+        function onViewModuleCrashed(mod) {
+            if (mod !== root.moduleName)
+                return
+            root.ready = false
+            errorToast.show("Backend stopped", "storage_ui_backend disconnected.")
         }
     }
 
     Connections {
-        target: d.backend
+        target: root.backend
         ignoreUnknownSignals: true
 
-        // If there is any error, display it in a toast view
-        function onError(message) {
-            d.awaitingOnboardingRestart = false
-            errorToast.show("Error", message)
-        }
-
-        function onOnboardingRestarted() {
-            d.awaitingOnboardingRestart = true
-            d.backend.stop()
-        }
-
-        function onStopCompleted() {
-            if (!d.awaitingOnboardingRestart)
-                return
-            d.awaitingOnboardingRestart = false
-            stackView.replace(modeSelectorComponent, StackView.Immediate)
+        function onError(payload) {
+            const msg = payload && payload.message ? payload.message : String(payload || "")
+            if (msg !== "")
+                errorToast.show("Storage error", msg)
         }
     }
 
-    Settings {
-        id: settings
-        category: "Storage"
-
-        property bool onboardingCompleted: false
-    }
-
-    // Opaque themed backdrop so the bare (white) window is never visible behind
-    // the StackView during startup transitions.
     Rectangle {
         anchors.fill: parent
         color: Theme.palette.background
     }
 
-    StackView {
-        id: stackView
+    StorageView {
         anchors.fill: parent
-        initialItem: loadingComponent
-
-        Component.onCompleted: {
-            // Settings is loaded by now, so onboardingCompleted is reliable here
-            // (unlike during initialItem evaluation). A returning user stays on
-            // the neutral loading screen until the module is ready
-            // (see onViewModuleReadyChanged).
-            if (!settings.onboardingCompleted) {
-                replace(modeSelectorComponent, StackView.Immediate)
-            }
-        }
-    }
-
-    Component {
-        id: loadingComponent
-
-        Rectangle {
-            color: Theme.palette.background
-        }
-    }
-
-    Component {
-        id: modeSelectorComponent
-
-        ModeSelector {
-            backend: d.backend
-
-            onCompleted: function (isGuide) {
-                if (isGuide) {
-                    // Guided setup: the node runs on the default configuration.
-                    d.backend.updateUserConfig(d.backend.defaultConfigJson)
-                    stackView.push(downloadFolderComponent)
-                } else {
-                    stackView.push(advancedSetupComponent)
-                }
-            }
-        }
-    }
-
-    Component {
-        id: advancedSetupComponent
-
-        AdvancedSetup {
-            backend: d.backend
-
-            onBack: stackView.pop()
-
-            onCompleted: function () {
-                stackView.push(downloadFolderComponent)
-            }
-        }
-    }
-
-    Component {
-        id: storageComponent
-
-        StorageView {
-            backend: d.backend
-        }
-    }
-
-    Component {
-        id: downloadFolderComponent
-
-        DownloadFolder {
-            backend: d.backend
-
-            onBack: {
-                stackView.pop()
-            }
-
-            onNext: {
-                settings.onboardingCompleted = true
-                stackView.replace(storageComponent, StackView.Immediate)
-            }
-        }
+        backend: root.backend
+        manifestsModel: root.manifestsModel
+        transfersModel: root.transfersModel
+        ready: root.ready
+        onReportError: function (title, detail) { errorToast.show(title, detail) }
     }
 
     ErrorToast {
