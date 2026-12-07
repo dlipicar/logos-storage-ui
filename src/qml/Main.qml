@@ -45,6 +45,14 @@ Item {
         }
     }
 
+    Component.onCompleted: {
+        if (root.ready && root.backend) {
+            logos.watch(root.backend.refreshStatus(), function () {}, function (err) {
+                errorToast.show("Status refresh failed", err.detail || err.message || err.code || "")
+            })
+        }
+    }
+
     Connections {
         target: root.backend
         ignoreUnknownSignals: true
