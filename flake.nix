@@ -156,7 +156,8 @@
               ./test_storage_ui_backend "${storageUiLgx}/lib/libstorage_ui_backend.${ext}" | tee report.txt
               grep -q 'STORAGE_UI_BACKEND_TESTS_OK' report.txt
               # The client on the SDK's lease, against a Runtime Control whose routes end.
-              c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -Wno-missing-field-initializers -pthread \
+              c++ -std=c++20 -O2 -fvisibility=hidden -Wall -Wextra -Wpedantic -Werror -Wno-missing-field-initializers \
+                -pthread \
                 -I${./src} \
                 -I${./tests} \
                 -I${logosSdkCpp}/include \
