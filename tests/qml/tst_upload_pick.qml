@@ -36,4 +36,19 @@ TestCase {
         compare(UploadPick.pickedFileId({ ok: false, error: "no file picker" }).error, "no file picker")
         verify(UploadPick.pickedFileId({ ok: false }).error.length > 0)
     }
+
+    // The shell's codes reach the person in words, never as the bare code (planning, from Fable's read of
+    // 7f5a460: `unavailable` arrives as `failed`, and "Upload failed: failed" says nothing).
+    function test_pick_codes_are_said_in_words() {
+        const codes = ["failed", "timeout", "bad_request", "unavailable", "not_declared"]
+        const seen = {}
+        for (let i = 0; i < codes.length; ++i) {
+            const why = UploadPick.pickedFileId({ ok: false, error: codes[i] }).error
+            verify(why.length > 0 && why !== codes[i], codes[i] + " is said in words")
+            verify(why.indexOf(codes[i]) < 0, codes[i] + " is not shown as a code")
+            verify(!seen[why], "each code has its own words")
+            seen[why] = true
+        }
+        compare(UploadPick.pickedFileId({ ok: false, error: "failed" }).error, "the file could not be picked")
+    }
 }
