@@ -2,11 +2,11 @@
   description = "logos-storage-ui v2 — Sandboxed Qt-free C++20 storage_ui_backend + QML UI (.lgx v1) for Logos Basecamp";
 
   inputs = {
-    logos-sdk-common.url = "github:logos-co/logos-sdk-common/e701e580de3b497ed4d1d22a11bc7292c000124c";
-    logos-sdk-cpp = {
-      url = "github:logos-co/logos-sdk-cpp/25e33c3eb0cb4cb97b3d798373dee7a791fa68ff";
-      inputs.logos-sdk-common.follows = "logos-sdk-common";
-    };
+    # logos-sdk-cpp master 30b904e: generated clients carry their contract root and schema response
+    # (`route_request()`), and request keys are 128 random bits (G339). logos-sdk-common is the one
+    # it pins (v0.1.11).
+    logos-sdk-cpp.url = "github:logos-co/logos-sdk-cpp/30b904e4260d803c95d17e403714bf7f22fc0b73";
+    logos-sdk-common.follows = "logos-sdk-cpp/logos-sdk-common";
     logos-core-nim = {
       url = "github:logos-co/logos-core-nim/d8f754ccd553f42e6cd0d87668da932daf3e7cbb";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
@@ -66,14 +66,13 @@
           metricsSourceCddl = "${logos-sdk-common}/logos_sdk_common/contracts/lcn_metrics_source.cddl";
           lcnUiModelCddl = "${logos-view-module}/contracts/lcn_ui_model.cddl";
 
-          # Frozen `storage_module` v2 client headers + embedded `logos.schema_response` CBOR
-          # (asserts frozen root `21c2461c37aef74bf882f13d77254f328275215a3225323b5b2953b415f5cf28`).
+          # `storage_module` v2 client headers. The client carries the contract's root and the
+          # `logos.schema_response` its routes need (`StorageModuleClient::route_request()`).
           clientHeaders = pkgs.runCommand "storage-ui-client-headers"
             {
               nativeBuildInputs = [
                 lcnCommon
                 logosSdkCpp
-                pkgs.python3
               ];
             }
             ''
@@ -89,28 +88,7 @@
               logos-cpp-gen render $out/storage_module.lcnbd --out:$out
               logos-cpp-gen client $out/storage_module.lcnbd --out:$out
 
-              python3 - "$out/storage_module_types.h" "LOGOS_DOCUMENT_storage_ROOT" "$out/storage_module.root" <<'PY'
-              import re, sys
-              text = open(sys.argv[1]).read()
-              prefix = sys.argv[2]
-              words = [re.search(rf"#define {prefix}_{i} 0x([0-9a-fA-F]+)ULL", text).group(1).zfill(16) for i in range(4)]
-              root = "".join(words).lower()
-              open(sys.argv[3], "w").write(root)
-              expected = "21c2461c37aef74bf882f13d77254f328275215a3225323b5b2953b415f5cf28"
-              assert root == expected, f"storage_module root mismatch: {root} != {expected}"
-              PY
-
-              python3 ${./tools/embed_schema_cbor.py} \
-                ${./contracts/external/storage_module.cddl} \
-                $out/storage_module_schema.hpp \
-                --namespace storage_ui_schemas \
-                --symbol kStorageModuleSchemaCbor \
-                --guard LOGOS_STORAGE_UI_STORAGE_MODULE_SCHEMA_HPP \
-                --interface lcn.storage_fetch:09f784c92559ee90dcbf3a47248fdaaf64abbfc29b766dc511edbd9587e72429:${storageFetchCddl} \
-                --interface lcn.metrics_source:3ada1c27f23d15cce47a06364185cf528b5131f94025a5ba4e66434b4b381cd3:${metricsSourceCddl}
-
               test -s $out/storage_module_client.hpp
-              test -s $out/storage_module_schema.hpp
             '';
 
           # Canonical signed `.lgx` v1 package built via `mkLogosUiLgxPackage`
@@ -196,7 +174,6 @@
             grep -q 'name: "StorageUiBackendTransfersListModel"' "${storageUiLgx}/qmltypes/storage_ui_backend.qmltypes"
             {
               echo "storage_ui_backend.root: $(cat ${contractRoot}/storage_ui_backend.root)"
-              echo "storage_module.root: $(cat ${clientHeaders}/storage_module.root)"
               cat "${storageUiLgx}/verify-report.txt"
               echo "---"
               cat "${storageUiLgx}/conform-report.txt"

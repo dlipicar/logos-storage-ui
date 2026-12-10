@@ -1,7 +1,7 @@
 #include "logos_storage_client.hpp"
 
+#include "route_retry.hpp"
 #include "storage_module_client.hpp"
-#include "storage_module_schema.hpp"
 
 #include <logos/sdk/cbor.hpp>
 #include <logos/sdk/codec.hpp>
@@ -10,7 +10,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
-#include <random>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -93,10 +92,7 @@ ClientResult<Out> unwrap_core_result(Result<CoreResp>&& r, ExtractOk&& extract) 
 }  // namespace
 
 LogosStorageClient::LogosStorageClient(const Services& services, std::uint64_t call_timeout_ms)
-    : route_set_(RouteSet::create(services)),
-      schema_cbor_(storage_ui_schemas::kStorageModuleSchemaCbor.begin(),
-                   storage_ui_schemas::kStorageModuleSchemaCbor.end()),
-      timeout_ms_(call_timeout_ms) {}
+    : route_set_(RouteSet::create(services)), timeout_ms_(call_timeout_ms) {}
 
 LogosStorageClient::~LogosStorageClient() { close(); }
 
@@ -113,15 +109,13 @@ void LogosStorageClient::close() noexcept {
     route_set_.close();
 }
 
-Result<Route> LogosStorageClient::ensure_route(bool* was_cached) {
-    if (was_cached) *was_cached = false;
+Result<Route> LogosStorageClient::ensure_route() {
     if (closed_.load(std::memory_order_acquire) || !route_set_) {
         return unexpected(Failure(ErrorCode::NotReady, "storage_ui_backend is stopping"));
     }
     {
         std::lock_guard<std::mutex> lock(route_mu_);
         if (route_ && route_alive_ && route_alive_->load(std::memory_order_acquire)) {
-            if (was_cached) *was_cached = true;
             return *route_;
         }
     }
@@ -133,24 +127,13 @@ Result<Route> LogosStorageClient::ensure_route(bool* was_cached) {
     {
         std::lock_guard<std::mutex> lock(route_mu_);
         if (route_ && route_alive_ && route_alive_->load(std::memory_order_acquire)) {
-            if (was_cached) *was_cached = true;
             return *route_;
         }
     }
 
-    static std::atomic<std::uint64_t> rk_seq{0};
-    static const std::uint64_t rk_nonce = [] {
-        std::random_device rd;
-        const auto t = static_cast<std::uint64_t>(
-            std::chrono::system_clock::now().time_since_epoch().count());
-        return (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd()) ^ t;
-    }();
-    RouteRequest req;
-    req.cardinality = RouteCardinality::Single;
-    req.contract_root = ::logos::sdk::gen::doc_storage::document.root;
-    req.schema_cbor = schema_cbor_;
-    req.request_key = "sui-" + std::to_string(rk_nonce) + "-" +
-                      std::to_string(rk_seq.fetch_add(1, std::memory_order_relaxed) + 1);
+    // [SPEC INTERFACE §5.1] The generated client's root and schema response; `open_route` makes the
+    // request key (G339).
+    const RouteRequest req = StorageModuleClient::route_request();
 
     auto alive = std::make_shared<std::atomic<bool>>(true);
     auto opened = route_set_.open_route(req, [alive](ErrorCode) {
@@ -205,15 +188,16 @@ void LogosStorageClient::invalidate_route(std::uint64_t route_id) noexcept {
 
 template <class CoreResp, class PrepareFn>
 Result<CoreResp> LogosStorageClient::invoke_route(PrepareFn&& prepare_fn, std::uint64_t timeout_ms) {
-    auto is_stale_route_err = [](ErrorCode c) {
-        return c == ErrorCode::NotReady || c == ErrorCode::Transport || c == ErrorCode::NotAuthorised;
-    };
-
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        bool was_cached = false;
-        auto route = ensure_route(&was_cached);
-        if (!route) return unexpected(std::move(route).error());
+    // [DECISIONS G348] Once more on a new route only when the first try is known not to have run
+    // (route_retry.hpp).
+    return call_with_retry<CoreResp>([&]() -> CallAttempt<CoreResp> {
+        auto route = ensure_route();
+        if (!route) return {CallStage::Unsent, unexpected(std::move(route).error())};
         const std::uint64_t rid = route->route_id();
+        auto unsent = [&](Failure f) -> CallAttempt<CoreResp> {
+            if (route_is_suspect(f.code)) invalidate_route(rid);
+            return {CallStage::Unsent, unexpected(std::move(f))};
+        };
 
         struct WaitState {
             std::mutex mu;
@@ -232,20 +216,10 @@ Result<CoreResp> LogosStorageClient::invoke_route(PrepareFn&& prepare_fn, std::u
             }
             wait->cv.notify_one();
         });
-        if (!prepared) {
-            if (is_stale_route_err(prepared.error().code)) {
-                invalidate_route(rid);
-                if (attempt == 0 && was_cached) continue;
-            }
-            return unexpected(std::move(prepared).error());
-        }
+        if (!prepared) return unsent(std::move(prepared).error());
         if (auto sub = prepared->submit(); !sub) {
             prepared->release();
-            if (is_stale_route_err(sub.error().code)) {
-                invalidate_route(rid);
-                if (attempt == 0 && was_cached) continue;
-            }
-            return unexpected(std::move(sub).error());
+            return unsent(std::move(sub).error());
         }
 
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms + 2000u);
@@ -256,9 +230,10 @@ Result<CoreResp> LogosStorageClient::invoke_route(PrepareFn&& prepare_fn, std::u
                 lock.unlock();
                 prepared->cancel();
                 prepared->release();
-                return closed_.load(std::memory_order_acquire)
-                           ? unexpected(Failure(ErrorCode::Cancelled, "module shutting down"))
-                           : unexpected(Failure(ErrorCode::Timeout, "storage_module call timed out"));
+                return {CallStage::Abandoned,
+                        closed_.load(std::memory_order_acquire)
+                            ? unexpected(Failure(ErrorCode::Cancelled, "module shutting down"))
+                            : unexpected(Failure(ErrorCode::Timeout, "storage_module call timed out"))};
             }
             wait->cv.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(50)));
         }
@@ -266,13 +241,9 @@ Result<CoreResp> LogosStorageClient::invoke_route(PrepareFn&& prepare_fn, std::u
         lock.unlock();
         prepared->release();
 
-        if (!out && is_stale_route_err(out.error().code)) {
-            invalidate_route(rid);
-            if (attempt == 0 && was_cached) continue;
-        }
-        return out;
-    }
-    return unexpected(Failure(ErrorCode::NotReady, "storage_module route unavailable"));
+        if (!out && route_is_suspect(out.error().code)) invalidate_route(rid);
+        return {CallStage::Completed, std::move(out)};
+    });
 }
 
 ClientResult<StartResult> LogosStorageClient::start() {

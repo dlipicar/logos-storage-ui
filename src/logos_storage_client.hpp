@@ -91,14 +91,13 @@ public:
                                                               const std::string& label) override;
 
 private:
-    ::logos::sdk::Result<::logos::sdk::Route> ensure_route(bool* was_cached = nullptr);
+    ::logos::sdk::Result<::logos::sdk::Route> ensure_route();
     void invalidate_route(std::uint64_t route_id) noexcept;
 
     template <class CoreResp, class PrepareFn>
     ::logos::sdk::Result<CoreResp> invoke_route(PrepareFn&& prepare_fn, std::uint64_t timeout_ms);
 
     ::logos::sdk::RouteSet route_set_;
-    std::vector<std::uint8_t> schema_cbor_;
     std::uint64_t timeout_ms_ = 30000u;
     std::atomic<bool> closed_{false};
 

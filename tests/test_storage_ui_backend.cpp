@@ -1,6 +1,7 @@
 // Comprehensive C++20 unit + C ABI contract test suite for `storage_ui_backend`
 // (`logos-storage-ui` v2 on `logos-core-nim`, `placement: "sandbox"`, `permissions: []`).
 
+#include "route_retry.hpp"
 #include "storage_client_iface.hpp"
 #include "storage_module_client.hpp"
 #include "storage_ui_backend.hpp"
@@ -12,6 +13,7 @@
 
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -666,15 +668,57 @@ void test_engine_full_surface() {
     }
 }
 
-void test_frozen_storage_module_root() {
-    std::cout << "[2/3] Verifying frozen storage_module v2 contract root...\n";
-    constexpr const char* kExpectedRoot = "21c2461c37aef74bf882f13d77254f328275215a3225323b5b2953b415f5cf28";
-    const auto& root = ::logos::sdk::gen::doc_storage::document.root;
-    char hex[65]{};
-    for (std::size_t i = 0; i < 32; ++i) {
-        std::snprintf(hex + i * 2, 3, "%02x", root[i]);
-    }
-    CHECK(std::string(hex) == kExpectedRoot);
+void test_route_request_is_generated() {
+    std::cout << "[2/3] The storage_module route request comes from the generated client...\n";
+    using ::logos::client::StorageModuleClient;
+    const ::logos::sdk::RouteRequest req = StorageModuleClient::route_request();
+    // The root is the described document's, never one typed here.
+    CHECK(req.contract_root == ::logos::sdk::gen::doc_storage::document.root);
+    CHECK(req.contract_root == StorageModuleClient::contract_root);
+    CHECK(req.schema_cbor.size() == StorageModuleClient::schema_response.size());
+    CHECK(std::equal(req.schema_cbor.begin(), req.schema_cbor.end(), StorageModuleClient::schema_response.begin()));
+    CHECK(req.cardinality == ::logos::sdk::RouteCardinality::Single);
+    CHECK(req.request_key.empty());  // `open_route` makes a fresh one (G339)
+}
+
+// [DECISIONS G348] Scripted attempts: what `invoke_route` does with each first outcome.
+int retry_attempts(storage_ui_backend::CallStage stage, ::logos::sdk::ErrorCode code) {
+    using namespace storage_ui_backend;
+    int n = 0;
+    auto r = call_with_retry<int>([&]() -> CallAttempt<int> {
+        ++n;
+        if (n == 1) return {stage, ::logos::sdk::unexpected(::logos::sdk::Failure(code, "scripted"))};
+        return {CallStage::Completed, 7};
+    });
+    CHECK(n == 1 || (r && *r == 7));
+    return n;
+}
+
+void test_retry_rule() {
+    std::cout << "[2b/3] A call is made again only when it did not run (G348)...\n";
+    using storage_ui_backend::CallStage;
+    using ::logos::sdk::ErrorCode;
+    // Never again once it may have run: an upload_chunk ending in TRANSPORT_ERROR is not repeated.
+    CHECK(retry_attempts(CallStage::Completed, ErrorCode::Transport) == 1);
+    CHECK(retry_attempts(CallStage::Completed, ErrorCode::Timeout) == 1);
+    CHECK(retry_attempts(CallStage::Completed, ErrorCode::Cancelled) == 1);
+    CHECK(retry_attempts(CallStage::Completed, ErrorCode::Module) == 1);
+    CHECK(retry_attempts(CallStage::Abandoned, ErrorCode::Timeout) == 1);
+    CHECK(retry_attempts(CallStage::Abandoned, ErrorCode::NotReady) == 1);
+    // Once more on a new route when it did not run.
+    CHECK(retry_attempts(CallStage::Unsent, ErrorCode::NotReady) == 2);
+    CHECK(retry_attempts(CallStage::Unsent, ErrorCode::NotAuthorised) == 2);
+    CHECK(retry_attempts(CallStage::Unsent, ErrorCode::Transport) == 2);
+    CHECK(retry_attempts(CallStage::Completed, ErrorCode::NotReady) == 2);
+    CHECK(retry_attempts(CallStage::Completed, ErrorCode::NotAuthorised) == 2);
+    CHECK(retry_attempts(CallStage::Unsent, ErrorCode::InvalidParams) == 1);
+    // At most twice: a second NOT_READY is the answer.
+    int n = 0;
+    auto r = storage_ui_backend::call_with_retry<int>([&]() -> storage_ui_backend::CallAttempt<int> {
+        ++n;
+        return {CallStage::Unsent, ::logos::sdk::unexpected(::logos::sdk::Failure(ErrorCode::NotReady, "scripted"))};
+    });
+    CHECK(n == 2 && !r && r.error().code == ErrorCode::NotReady);
 }
 
 struct CabiHarness {
@@ -849,7 +893,8 @@ void test_c_abi_dlopen_contract(const char* lib_path) {
 
 int main(int argc, char** argv) {
     test_engine_full_surface();
-    test_frozen_storage_module_root();
+    test_route_request_is_generated();
+    test_retry_rule();
     if (argc >= 2) {
         test_c_abi_dlopen_contract(argv[1]);
     }
