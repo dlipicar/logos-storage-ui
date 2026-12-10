@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -16,13 +17,22 @@
 
 namespace storage_ui_backend {
 
+// For tests: the route set the lease is made on, and the lease's wall clock (ROUTE-LEASE R3). Unset: the
+// instance's Runtime Control (`RouteSet::create`) and the system clock.
+struct LeaseSetup {
+    std::function<::logos::sdk::RouteSet()> route_set;
+    ::logos::sdk::WallClock clock;
+};
+
 // Concrete `IStorageClient` talking to `storage_module` v2 (frozen root
 // `21c2461c37aef74bf882f13d77254f328275215a3225323b5b2953b415f5cf28`) over
-// Logos Core Runtime routes (`RouteSet` + generated `StorageModuleClient`).
+// a Logos Core Runtime route held by the SDK's lease (`RouteLease`, logos-sdk-common docs/ROUTE-LEASE.md,
+// + generated `StorageModuleClient`).
 class LogosStorageClient final : public IStorageClient {
 public:
     explicit LogosStorageClient(const ::logos::sdk::Services& services,
-                                std::uint64_t call_timeout_ms = 30000u);
+                                std::uint64_t call_timeout_ms = 30000u,
+                                LeaseSetup setup = {});
     ~LogosStorageClient() override;
 
     void close() noexcept;
@@ -91,20 +101,17 @@ public:
                                                               const std::string& label) override;
 
 private:
-    ::logos::sdk::Result<::logos::sdk::Route> ensure_route();
-    void invalidate_route(std::uint64_t route_id) noexcept;
+    // A subscription made on the handle a call runs on, for as long as it runs (a transfer's progress).
+    using Listen = std::function<std::optional<::logos::sdk::Subscription>(const ::logos::sdk::Route&)>;
 
     template <class CoreResp, class PrepareFn>
-    ::logos::sdk::Result<CoreResp> invoke_route(PrepareFn&& prepare_fn, std::uint64_t timeout_ms);
+    ::logos::sdk::Result<CoreResp> invoke_route(PrepareFn&& prepare_fn, std::uint64_t timeout_ms,
+                                                const Listen& listen = {});
 
     ::logos::sdk::RouteSet route_set_;
+    ::logos::sdk::RouteLease lease_;  // empty when the route set is (no Runtime Control)
     std::uint64_t timeout_ms_ = 30000u;
     std::atomic<bool> closed_{false};
-
-    mutable std::mutex route_open_mu_;
-    mutable std::mutex route_mu_;
-    std::optional<::logos::sdk::Route> route_;
-    std::shared_ptr<std::atomic<bool>> route_alive_;
 };
 
 }  // namespace storage_ui_backend

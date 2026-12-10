@@ -1,6 +1,5 @@
 #include "logos_storage_client.hpp"
 
-#include "route_retry.hpp"
 #include "storage_module_client.hpp"
 
 #include <logos/sdk/cbor.hpp>
@@ -91,159 +90,82 @@ ClientResult<Out> unwrap_core_result(Result<CoreResp>&& r, ExtractOk&& extract) 
 
 }  // namespace
 
-LogosStorageClient::LogosStorageClient(const Services& services, std::uint64_t call_timeout_ms)
-    : route_set_(RouteSet::create(services)), timeout_ms_(call_timeout_ms) {}
+LogosStorageClient::LogosStorageClient(const Services& services, std::uint64_t call_timeout_ms, LeaseSetup setup)
+    : route_set_(setup.route_set ? setup.route_set() : RouteSet::create(services)), timeout_ms_(call_timeout_ms) {
+    // [SPEC INTERFACE §5.1] The generated client's root and schema response; the lease makes each request key
+    // (G339) and keeps the route [ROUTE-LEASE R1-R7].
+    LeaseOptions options;
+    options.clock = std::move(setup.clock);
+    if (auto l = route_set_.lease(StorageModuleClient::route_request(), std::move(options))) lease_ = std::move(*l);
+}
 
 LogosStorageClient::~LogosStorageClient() { close(); }
 
 void LogosStorageClient::close() noexcept {
     closed_.store(true, std::memory_order_release);
-    std::optional<Route> prev;
-    {
-        std::lock_guard<std::mutex> lock(route_mu_);
-        prev = std::move(route_);
-        route_.reset();
-        route_alive_.reset();
-    }
-    if (prev) prev->release();
+    lease_.close();
     route_set_.close();
 }
 
-Result<Route> LogosStorageClient::ensure_route() {
-    if (closed_.load(std::memory_order_acquire) || !route_set_) {
-        return unexpected(Failure(ErrorCode::NotReady, "storage_ui_backend is stopping"));
-    }
-    {
-        std::lock_guard<std::mutex> lock(route_mu_);
-        if (route_ && route_alive_ && route_alive_->load(std::memory_order_acquire)) {
-            return *route_;
-        }
-    }
-
-    std::lock_guard<std::mutex> open_lock(route_open_mu_);
-    if (closed_.load(std::memory_order_acquire) || !route_set_) {
-        return unexpected(Failure(ErrorCode::NotReady, "storage_ui_backend is stopping"));
-    }
-    {
-        std::lock_guard<std::mutex> lock(route_mu_);
-        if (route_ && route_alive_ && route_alive_->load(std::memory_order_acquire)) {
-            return *route_;
-        }
-    }
-
-    // [SPEC INTERFACE §5.1] The generated client's root and schema response; `open_route` makes the
-    // request key (G339).
-    const RouteRequest req = StorageModuleClient::route_request();
-
-    auto alive = std::make_shared<std::atomic<bool>>(true);
-    auto opened = route_set_.open_route(req, [alive](ErrorCode) {
-        alive->store(false, std::memory_order_release);
-    });
-    if (!opened) return unexpected(std::move(opened).error());
-
-    std::optional<Route> chosen;
-    std::optional<Failure> first_err;
-    std::vector<Route> extras;
-    for (auto& o : opened->routes) {
-        if (!o.route) {
-            if (!first_err) first_err = o.route.error();
-            continue;
-        }
-        if (!chosen) {
-            chosen = std::move(*o.route);
-        } else {
-            extras.push_back(std::move(*o.route));
-        }
-    }
-    for (const auto& extra : extras) extra.release();
-
-    if (!chosen) {
-        if (first_err) return unexpected(std::move(*first_err));
-        return unexpected(Failure(ErrorCode::NotReady, "no storage_module v2 provider available"));
-    }
-
-    std::optional<Route> replaced;
-    {
-        std::lock_guard<std::mutex> lock(route_mu_);
-        if (route_) replaced = std::move(route_);
-        route_ = *chosen;
-        route_alive_ = std::move(alive);
-    }
-    if (replaced) replaced->release();
-    return *chosen;
-}
-
-void LogosStorageClient::invalidate_route(std::uint64_t route_id) noexcept {
-    std::optional<Route> to_release;
-    {
-        std::lock_guard<std::mutex> lock(route_mu_);
-        if (route_ && route_->route_id() == route_id) {
-            to_release = std::move(route_);
-            route_.reset();
-            route_alive_.reset();
-        }
-    }
-    if (to_release) to_release->release();
-}
-
 template <class CoreResp, class PrepareFn>
-Result<CoreResp> LogosStorageClient::invoke_route(PrepareFn&& prepare_fn, std::uint64_t timeout_ms) {
-    // [DECISIONS G348] Once more on a new route only when the first try is known not to have run
-    // (route_retry.hpp).
-    return call_with_retry<CoreResp>([&]() -> CallAttempt<CoreResp> {
-        auto route = ensure_route();
-        if (!route) return {CallStage::Unsent, unexpected(std::move(route).error())};
-        const std::uint64_t rid = route->route_id();
-        auto unsent = [&](Failure f) -> CallAttempt<CoreResp> {
-            if (route_is_suspect(f.code)) invalidate_route(rid);
-            return {CallStage::Unsent, unexpected(std::move(f))};
-        };
+Result<CoreResp> LogosStorageClient::invoke_route(PrepareFn&& prepare_fn, std::uint64_t timeout_ms,
+                                                  const Listen& listen) {
+    if (closed_.load(std::memory_order_acquire)) {
+        return unexpected(Failure(ErrorCode::NotReady, "storage_ui_backend is stopping"));
+    }
+    // [ROUTE-LEASE R7] Once more, on another handle, only when the first try never reached the provider
+    // (`retry_is_safe`: NOT_AUTHORISED, NOT_READY). The wait is the deadline: no handle with less left (R8).
+    return lease_.call(
+        [&](const Route& route) -> Result<CoreResp> {
+            std::optional<Subscription> listening;
+            if (listen) listening = listen(route);
+            auto done = [&](Result<CoreResp> r) {
+                if (listening) (void)listening->unsubscribe();
+                return r;
+            };
+            struct WaitState {
+                std::mutex mu;
+                std::condition_variable cv;
+                bool done = false;
+                Result<CoreResp> result = unexpected(Failure(ErrorCode::Timeout, "storage_module call timed out"));
+            };
+            auto wait = std::make_shared<WaitState>();
 
-        struct WaitState {
-            std::mutex mu;
-            std::condition_variable cv;
-            bool done = false;
-            Result<CoreResp> result = unexpected(Failure(ErrorCode::Timeout, "storage_module call timed out"));
-        };
-        auto wait = std::make_shared<WaitState>();
-
-        StorageModuleClient client(*route);
-        auto prepared = prepare_fn(client, [wait](Result<CoreResp> r) {
-            {
-                std::lock_guard<std::mutex> lock(wait->mu);
-                wait->result = std::move(r);
-                wait->done = true;
-            }
-            wait->cv.notify_one();
-        });
-        if (!prepared) return unsent(std::move(prepared).error());
-        if (auto sub = prepared->submit(); !sub) {
-            prepared->release();
-            return unsent(std::move(sub).error());
-        }
-
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms + 2000u);
-        std::unique_lock<std::mutex> lock(wait->mu);
-        while (!wait->done) {
-            const auto now = std::chrono::steady_clock::now();
-            if (closed_.load(std::memory_order_acquire) || now >= deadline) {
-                lock.unlock();
-                prepared->cancel();
+            StorageModuleClient client(route);
+            auto prepared = prepare_fn(client, [wait](Result<CoreResp> r) {
+                {
+                    std::lock_guard<std::mutex> lock(wait->mu);
+                    wait->result = std::move(r);
+                    wait->done = true;
+                }
+                wait->cv.notify_one();
+            });
+            if (!prepared) return done(unexpected(std::move(prepared).error()));
+            if (auto sub = prepared->submit(); !sub) {
                 prepared->release();
-                return {CallStage::Abandoned,
-                        closed_.load(std::memory_order_acquire)
-                            ? unexpected(Failure(ErrorCode::Cancelled, "module shutting down"))
-                            : unexpected(Failure(ErrorCode::Timeout, "storage_module call timed out"))};
+                return done(unexpected(std::move(sub).error()));
             }
-            wait->cv.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(50)));
-        }
-        Result<CoreResp> out = std::move(wait->result);
-        lock.unlock();
-        prepared->release();
 
-        if (!out && route_is_suspect(out.error().code)) invalidate_route(rid);
-        return {CallStage::Completed, std::move(out)};
-    });
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms + 2000u);
+            std::unique_lock<std::mutex> lock(wait->mu);
+            while (!wait->done) {
+                const auto now = std::chrono::steady_clock::now();
+                if (closed_.load(std::memory_order_acquire) || now >= deadline) {
+                    lock.unlock();
+                    prepared->cancel();
+                    prepared->release();
+                    return done(closed_.load(std::memory_order_acquire)
+                                    ? unexpected(Failure(ErrorCode::Cancelled, "module shutting down"))
+                                    : unexpected(Failure(ErrorCode::Timeout, "storage_module call timed out")));
+                }
+                wait->cv.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(50)));
+            }
+            Result<CoreResp> out = std::move(wait->result);
+            lock.unlock();
+            prepared->release();
+            return done(std::move(out));
+        },
+        timeout_ms + 2000u);
 }
 
 ClientResult<StartResult> LogosStorageClient::start() {
@@ -399,15 +321,15 @@ ClientResult<UploadCompleteResult> LogosStorageClient::upload_file(const std::st
                                                                    std::optional<std::uint32_t> chunk_size,
                                                                    std::optional<bool> advertise,
                                                                    const ProgressFn& on_progress) {
-    auto route = ensure_route();
-    if (!route) return from_sdk_failure<UploadCompleteResult>(route.error());
-
-    std::optional<Subscription> progress_sub;
+    // The progress events on the handle the upload runs on, while it runs.
+    Listen listen;
     if (on_progress) {
-        StorageModuleClient sub_client(*route);
-        auto sub = sub_client.subscribe_upload_progress_event(
-            [on_progress](const ::storage::Upload_progress_event& ev) { on_progress(ev.bytes, ev.total); });
-        if (sub) progress_sub = std::move(*sub);
+        listen = [&on_progress](const Route& route) -> std::optional<Subscription> {
+            auto sub = StorageModuleClient(route).subscribe_upload_progress_event(
+                [on_progress](const ::storage::Upload_progress_event& ev) { on_progress(ev.bytes, ev.total); });
+            if (!sub) return std::nullopt;
+            return std::move(*sub);
+        };
     }
 
     ::storage::Upload_file_request req;
@@ -419,9 +341,7 @@ ClientResult<UploadCompleteResult> LogosStorageClient::upload_file(const std::st
         [&](StorageModuleClient& c, auto&& cb) {
             return c.prepare_upload_file(req, transfer_timeout_ms, std::forward<decltype(cb)>(cb));
         },
-        transfer_timeout_ms);
-
-    if (progress_sub) (void)progress_sub->unsubscribe();
+        transfer_timeout_ms, listen);
 
     return unwrap_core_result<UploadCompleteResult>(std::move(r), [](const auto& ok) {
         return UploadCompleteResult{ok.cid, ok.locator};
@@ -489,15 +409,15 @@ ClientResult<std::uint64_t> LogosStorageClient::download_to_file(const std::stri
                                                                  std::optional<bool> is_private,
                                                                  std::optional<std::uint32_t> chunk_size,
                                                                  const ProgressFn& on_progress) {
-    auto route = ensure_route();
-    if (!route) return from_sdk_failure<std::uint64_t>(route.error());
-
-    std::optional<Subscription> progress_sub;
+    // The progress events on the handle the download runs on, while it runs.
+    Listen listen;
     if (on_progress) {
-        StorageModuleClient sub_client(*route);
-        auto sub = sub_client.subscribe_download_progress_event(
-            [on_progress](const ::storage::Download_progress_event& ev) { on_progress(ev.bytes, ev.total); });
-        if (sub) progress_sub = std::move(*sub);
+        listen = [&on_progress](const Route& route) -> std::optional<Subscription> {
+            auto sub = StorageModuleClient(route).subscribe_download_progress_event(
+                [on_progress](const ::storage::Download_progress_event& ev) { on_progress(ev.bytes, ev.total); });
+            if (!sub) return std::nullopt;
+            return std::move(*sub);
+        };
     }
 
     ::storage::Download_to_file_request req;
@@ -511,9 +431,7 @@ ClientResult<std::uint64_t> LogosStorageClient::download_to_file(const std::stri
         [&](StorageModuleClient& c, auto&& cb) {
             return c.prepare_download_to_file(req, transfer_timeout_ms, std::forward<decltype(cb)>(cb));
         },
-        transfer_timeout_ms);
-
-    if (progress_sub) (void)progress_sub->unsubscribe();
+        transfer_timeout_ms, listen);
 
     return unwrap_core_result<std::uint64_t>(std::move(r), [](const auto& ok) { return ok.bytes; });
 }
