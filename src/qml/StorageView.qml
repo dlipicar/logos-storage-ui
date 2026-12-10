@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Logos.Theme
 import Logos.Controls
+import "UploadPick.js" as UploadPick
 
 // qmllint disable unqualified
 LogosStorageLayout {
@@ -34,14 +35,17 @@ LogosStorageLayout {
         if (!root.ready || !root.backend || typeof logos === "undefined" || !logos)
             return
         logos.request("pickFile", { title: "Select file to upload to Logos Storage" }, function (env) {
-            if (!env || !env.ok || !env.data)
+            // The answer's `fileId` (UploadPick.js); an upload that can't start says why.
+            const picked = UploadPick.pickedFileId(env)
+            if (picked.cancelled)
                 return
-            const token = env.data.fileToken || env.data.token || ""
-            if (!token)
+            if (picked.error) {
+                root.reportError("Upload failed", picked.error)
                 return
+            }
             uploadWidget.beginUpload(env.data.totalBytes || 0)
             logos.streamUpload(
-                token,
+                picked.id,
                 "storage_ui",
                 { initParams: { advertise: !!root.backend.advertise } },
                 function (result) {

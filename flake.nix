@@ -159,6 +159,24 @@
             '';
           };
 
+          # The view's JavaScript rules, under Qt's own test runner (offscreen): `UploadPick.js` reads the
+          # shell's `fileId`, and an answer without one is an error.
+          qmlTests = pkgs.runCommand "storage-ui-qml-tests" {
+            nativeBuildInputs = [ pkgs.qt6.qtdeclarative ];
+          } ''
+            set -euo pipefail
+            export HOME=$TMPDIR QT_QPA_PLATFORM=offscreen
+            export QT_PLUGIN_PATH=${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}
+            export QML_IMPORT_PATH=${pkgs.qt6.qtdeclarative}/${pkgs.qt6.qtbase.qtQmlPrefix}
+            mkdir -p work/src work/tests
+            cp -r ${./src/qml} work/src/qml
+            cp -r ${./tests/qml} work/tests/qml
+            qmltestrunner -input work/tests/qml -import "$QML_IMPORT_PATH" 2>&1 | tee report.txt
+            grep -q '^Totals: [0-9]* passed, 0 failed' report.txt
+            mkdir -p $out
+            cp report.txt $out/
+          '';
+
           lgxVerifyCheck = pkgs.runCommand "storage-ui-lgx-verify-check" { } ''
             set -euo pipefail
             mkdir -p $out
@@ -191,10 +209,12 @@
             lgx-verify = lgxVerifyCheck;
             lcn-conform = storageUiLgx.backendModule.conformCheck;
             unit-and-contract-tests = unitAndContractTests;
+            qml-tests = qmlTests;
             default = pkgs.runCommand "logos-storage-ui-all-checks" { } ''
               mkdir -p $out
               cat "${lgxVerifyCheck}/report.txt" > "$out/report.txt"
               cat "${unitAndContractTests}/report.txt" >> "$out/report.txt"
+              cat "${qmlTests}/report.txt" >> "$out/report.txt"
             '';
           };
         };
