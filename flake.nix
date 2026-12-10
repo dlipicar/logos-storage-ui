@@ -160,7 +160,10 @@
           };
 
           # The view's JavaScript rules, under Qt's own test runner (offscreen): `UploadPick.js` reads the
-          # shell's `fileId`, and an answer without one is an error.
+          # shell's `fileId`, an answer without one is an error, and a failed pick is said in words.
+          # No new dependency (planning, 2026-12-10): `qmltestrunner` is `qt6.qtdeclarative` from the nixpkgs
+          # this flake already follows (logos-sdk-cpp's), and it is in this check's closure only. The package
+          # carries no Qt; the shell supplies it at run time.
           qmlTests = pkgs.runCommand "storage-ui-qml-tests" {
             nativeBuildInputs = [ pkgs.qt6.qtdeclarative ];
           } ''
