@@ -15,6 +15,6 @@ RowLayout {
     }
 
     Image {
-        source: Qt.resolvedUrl("badge-alpha.png")
+        source: Qt.resolvedUrl("assets/badge-alpha.png")
     }
 }

@@ -3,7 +3,9 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Logos.Theme
 import Logos.Controls
+import Logos.View 1.0
 import "UploadPick.js" as UploadPick
+import "Utils.js" as Utils
 
 // qmllint disable unqualified
 LogosStorageLayout {
@@ -32,36 +34,47 @@ LogosStorageLayout {
         : topContentWidth
 
     function startPowerboxUpload() {
-        if (!root.ready || !root.backend || typeof logos === "undefined" || !logos)
+        if (!root.ready || !root.backend)
             return
-        logos.request("pickFile", { title: "Select file to upload to Logos Storage" }, function (env) {
-            // The answer's `fileId` (UploadPick.js); an upload that can't start says why.
-            const picked = UploadPick.pickedFileId(env)
-            if (picked.cancelled)
-                return
-            if (picked.error) {
-                root.reportError("Upload failed", picked.error)
-                return
-            }
-            uploadWidget.beginUpload(env.data.totalBytes || 0)
-            logos.streamUpload(
-                picked.id,
-                "storage_ui",
-                { initParams: { advertise: !!root.backend.advertise } },
-                function (result) {
-                    const cid = result && result.cid ? result.cid : ""
-                    uploadWidget.finishUpload(cid)
-                },
-                function (err) {
-                    uploadWidget.reset()
-                    root.reportError("Upload failed", (err && (err.detail || err.message || err.code)) || "unknown error")
-                },
-                function (prog) {
-                    if (prog)
-                        uploadWidget.updateProgress(prog.bytes || 0, prog.total || 0)
+        Host.pickFile({ title: "Select file to upload to Logos Storage" }).then(
+            function (file) {
+                const picked = UploadPick.pickedFile(file)
+                if (picked.error) {
+                    if (file && typeof file.close === "function")
+                        file.close()
+                    root.reportError("Upload failed", picked.error)
+                    return
                 }
-            )
-        })
+                uploadWidget.beginUpload(picked.size)
+                const closePicked = function () {
+                    if (file && typeof file.close === "function")
+                        file.close()
+                }
+                root.backend.upload(file, { advertise: !!root.backend.advertise })
+                    .progress(function (prog) {
+                        if (prog)
+                            uploadWidget.updateProgress(Number(prog.bytes || 0), Number(prog.total || 0))
+                    })
+                    .then(
+                        function (result) {
+                            closePicked()
+                            const cid = result && result.cid ? result.cid : ""
+                            uploadWidget.finishUpload(cid)
+                        },
+                        function (err) {
+                            closePicked()
+                            uploadWidget.reset()
+                            root.reportError("Upload failed", Utils.formatError(err))
+                        }
+                    )
+            },
+            function (err) {
+                const outcome = UploadPick.pickError(err)
+                if (outcome.cancelled)
+                    return
+                root.reportError("Upload failed", outcome.error)
+            }
+        )
     }
 
     HealthIndicator {

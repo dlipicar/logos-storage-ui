@@ -23,8 +23,8 @@ QtObject {
         running: root.ready && root.backend !== null && root.backend.nodeStatus === "running"
         triggeredOnStart: false
         onTriggered: function () {
-            if (root.backend && typeof logos !== "undefined" && logos) {
-                logos.watch(root.backend.refreshStatus(), function () {}, function () {})
+            if (root.backend) {
+                root.backend.refreshStatus().then(function () {}, function () {})
             }
         }
     }

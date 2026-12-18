@@ -3,10 +3,13 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Logos.Theme
 import Logos.Controls
+import Logos.ViewKit
+import "Utils.js" as Utils
 
 Popup {
     id: root
     objectName: "debugPopup"
+    popupType: Popup.Item
     modal: true
     anchors.centerIn: Overlay.overlay
     width: Math.min(640, parent ? parent.width - 40 : 600)
@@ -21,14 +24,14 @@ Popup {
     onOpened: refreshDebug()
 
     function refreshDebug() {
-        if (!root.ready || !root.backend || typeof logos === "undefined" || !logos)
+        if (!root.ready || !root.backend)
             return
-        logos.watch(root.backend.getDebugInfo(), function (info) {
+        root.backend.getDebugInfo().then(function (info) {
             if (!info)
                 return
-            const peers = info.routing_peers ? info.routing_peers.length : 0
+            const peers = info.routingPeers ? info.routingPeers.length : 0
             root.debugSummary =
-                "Peer ID: " + (info.peer_id || "") + "\n" +
+                "Peer ID: " + (info.peerId || "") + "\n" +
                 "SPR: " + (info.spr || "") + "\n" +
                 "Addresses: " + (info.addrs ? info.addrs.join(", ") : "") + "\n" +
                 "Routing table peers: " + peers + "\n" +
@@ -36,7 +39,7 @@ Popup {
                 "Library version: " + (root.backend.libraryVersion || "") + "\n" +
                 "Module version: " + (root.backend.moduleVersion || "")
         }, function (err) {
-            root.reportError("Debug info failed", err.detail || err.message || err.code || "")
+            root.reportError("Debug info failed", Utils.formatError(err))
         })
     }
 
@@ -74,9 +77,9 @@ Popup {
         ScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            TextArea {
+            ViewTextArea {
                 readOnly: true
-                wrapMode: TextArea.WrapAnywhere
+                wrapMode: TextEdit.WrapAnywhere
                 font.family: Theme.typography.mono
                 color: Theme.palette.text
                 text: root.debugSummary || (root.ready && root.backend

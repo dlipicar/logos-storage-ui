@@ -1,42 +1,74 @@
 .pragma library
 
-// What a file pick gives an upload: the `fileId` the shell's answer carries (a decimal string, or a whole number),
-// never a path or a token. `env` is the `logos.request("pickFile", …)` answer. Returns one of:
-//   { id: "<decimal>" }  upload it;
+// What `Host.pickFile()` (`Logos.View 1.0`, PRESENTATION-PROFILE.md §8.2) gives an upload:
+//   - On resolve: a `ViewFile` object `{ id, name, size, close() }`, never a path.
+//   - On reject: `{ kind, code, message? }`.
+//
+// `pickedFile(file)` validates the resolved `ViewFile` and returns:
+//   { file: <ViewFile>, size: <number> }  upload it via `Backend.upload(file, params)`;
+//   { error: "<why>" }                    say so, in words: an upload that can't start is never silent.
+//
+// `pickError(err)` maps a `Host.pickFile()` rejection to:
 //   { cancelled: true }  the person closed the dialog: nothing to say;
-//   { error: "<why>" }   say so, in words: an upload that can't start is never silent.
+//   { error: "<why>" }   say so, in words.
 
-// The shell's codes for a pick that did not give a file (logos-view-module-runtime `LogosIntent.h`: a
-// provider's failure reaches the view as `failed`, `timeout` or `bad_request`; the shell itself says
-// `unavailable` or `not_declared`), as a person reads them. Another answer is shown as it came.
 const kPickWords = {
+    "not_active": "bring Storage to the front before picking a file",
+    "busy": "a file picker is already open",
+    "bad_file": "the chosen file cannot be read",
     "failed": "the file could not be picked",
     "timeout": "the file picker did not answer in time",
+    "invalid_params": "the file picker did not accept the request",
     "bad_request": "the file picker did not accept the request",
     "unavailable": "no file picker is available",
     "not_declared": "this app is not allowed to pick files"
 }
 
-function pickFailureWords(code) {
-    const c = String(code || "")
-    if (c.length === 0)
-        return "the file pick failed"
-    return Object.prototype.hasOwnProperty.call(kPickWords, c) ? kPickWords[c] : c
+function normalizeCode(code) {
+    return String(code || "").trim().toLowerCase().replace(/-/g, "_")
 }
 
-function pickedFileId(env) {
-    if (!env)
-        return { error: "the shell gave no answer to the file pick" }
-    if (!env.ok) {
-        const why = String(env.error || "")
-        if (why.toLowerCase() === "cancelled" || why.toLowerCase() === "canceled")
+function pickFailureWords(code) {
+    const raw = String(code || "").trim()
+    if (raw.length === 0)
+        return "the file pick failed"
+    const norm = normalizeCode(raw)
+    return Object.prototype.hasOwnProperty.call(kPickWords, norm) ? kPickWords[norm] : raw
+}
+
+function pickedFile(file) {
+    if (!file || typeof file !== "object")
+        return { error: "the host gave no file to upload" }
+    const id = file.id
+    const validId =
+        (typeof id === "number" && Number.isSafeInteger(id) && id >= 0)
+        || (typeof id === "string" && /^(0|[1-9][0-9]{0,19})$/.test(id.trim()))
+    if (!validId)
+        return { error: "the host's picked file has no valid id" }
+    const size = file.size === undefined ? 0 : Number(file.size)
+    if (!Number.isFinite(size) || size < 0)
+        return { error: "the host's picked file has an invalid size" }
+    return { file: file, size: size }
+}
+
+function pickError(err) {
+    if (!err)
+        return { error: "the file pick failed" }
+    if (typeof err === "string") {
+        const norm = normalizeCode(err)
+        if (norm === "cancelled" || norm === "canceled")
             return { cancelled: true }
-        return { error: pickFailureWords(why) }
+        return { error: pickFailureWords(err) }
     }
-    const id = env.data ? env.data.fileId : undefined
-    if (typeof id === "number" && Number.isSafeInteger(id) && id >= 0)
-        return { id: String(id) }
-    if (typeof id === "string" && /^[0-9]{1,20}$/.test(id.trim()))
-        return { id: id.trim() }
-    return { error: "the shell's answer has no file id" }
+    const code = err.code !== undefined ? String(err.code) : ""
+    const norm = normalizeCode(code)
+    if (norm === "cancelled" || norm === "canceled")
+        return { cancelled: true }
+    if (norm.length > 0 && Object.prototype.hasOwnProperty.call(kPickWords, norm))
+        return { error: kPickWords[norm] }
+    if (typeof err.message === "string" && err.message.trim().length > 0)
+        return { error: err.message.trim() }
+    if (code.trim().length > 0)
+        return { error: pickFailureWords(code) }
+    return { error: "the file pick failed" }
 }

@@ -22,13 +22,7 @@ LogosFrame {
     signal reportError(string title, string detail)
 
     function formatErr(err) {
-        if (!err)
-            return "unknown error"
-        if (typeof err === "string")
-            return err
-        if (err.failure)
-            return formatErr(err.failure)
-        return err.detail || err.message || err.code || JSON.stringify(err)
+        return Utils.formatError(err)
     }
 
     function removeActiveFetch(downloadId) {
@@ -41,31 +35,31 @@ LogosFrame {
     }
 
     function toggleAdvertise(cid, nextVal) {
-        if (!root.backend || typeof logos === "undefined" || !logos)
+        if (!root.backend)
             return
-        logos.watch(root.backend.setAdvertise({ cid: cid, advertise: nextVal }), function () {}, function (err) {
+        root.backend.setAdvertise({ cid: cid, advertise: nextVal }).then(function () {}, function (err) {
             root.reportError("Advertise toggle failed", root.formatErr(err))
         })
     }
 
     function removeDataset(cid) {
-        if (!root.backend || typeof logos === "undefined" || !logos)
+        if (!root.backend)
             return
-        logos.watch(root.backend.remove({ cid: cid }), function () {}, function (err) {
+        root.backend.remove({ cid: cid }).then(function () {}, function (err) {
             root.reportError("Remove failed", root.formatErr(err))
         })
     }
 
     function fetchDataset(cid) {
-        if (!root.backend || typeof logos === "undefined" || !logos)
+        if (!root.backend)
             return
-        logos.watch(root.backend.fetch({ cid: cid }), function (res) {
+        root.backend.fetch({ cid: cid }).then(function (res) {
             if (res && res.failure) {
                 root.reportError("Fetch failed", root.formatErr(res.failure))
                 return
             }
-            const dlId = res && res.download_id !== undefined ? Number(res.download_id) : -1
-            if (dlId >= 0) {
+            const dlId = res && res.downloadId !== undefined ? String(res.downloadId) : ""
+            if (/^(0|[1-9][0-9]*)$/.test(dlId)) {
                 const next = root.activeFetches.slice()
                 next.push({ cid: cid, downloadId: dlId })
                 root.activeFetches = next
@@ -77,27 +71,26 @@ LogosFrame {
     }
 
     function cancelFetch(transferId, cid) {
-        if (!root.backend || typeof logos === "undefined" || !logos)
+        if (!root.backend)
             return
         if (!transferId || transferId.indexOf("fetch-") !== 0)
             return
-        const dlId = Number(transferId.substring(6))
-        if (isNaN(dlId))
+        const dlId = transferId.substring(6)
+        if (!/^(0|[1-9][0-9]*)$/.test(dlId))
             return
         root.removeActiveFetch(dlId)
-        logos.watch(root.backend.fetchCancel({ cid: cid, download_id: dlId }), function () {}, function (err) {
+        root.backend.fetchCancel({ cid: cid, downloadId: dlId }).then(function () {}, function (err) {
             root.reportError("Cancel failed", root.formatErr(err))
         })
     }
 
     function pollActiveFetches() {
-        if (!root.backend || !root.running || typeof logos === "undefined" || !logos)
+        if (!root.backend || !root.running)
             return
         const snapshot = root.activeFetches.slice()
         for (let i = 0; i < snapshot.length; ++i) {
             const entry = snapshot[i]
-            logos.watch(
-                root.backend.fetchStatus({ cid: entry.cid, download_id: entry.downloadId }),
+            root.backend.fetchStatus({ cid: entry.cid, downloadId: entry.downloadId }).then(
                 function (st) {
                     if (!st || st.failure || st.done) {
                         root.removeActiveFetch(entry.downloadId)
@@ -153,9 +146,9 @@ LogosFrame {
                 compact: true
                 enabled: root.running
                 onClicked: {
-                    if (root.backend && typeof logos !== "undefined" && logos) {
-                        logos.watch(root.backend.refreshStatus(), function () {}, function (err) {
-                            root.reportError("Refresh failed", err.detail || err.message || err.code || "")
+                    if (root.backend) {
+                        root.backend.refreshStatus().then(function () {}, function (err) {
+                            root.reportError("Refresh failed", root.formatErr(err))
                         })
                     }
                 }

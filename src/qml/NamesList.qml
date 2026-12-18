@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Logos.Theme
 import Logos.Controls
+import "Utils.js" as Utils
 
 ColumnLayout {
     id: root
@@ -37,10 +38,11 @@ ColumnLayout {
             compact: true
             enabled: root.running && labelField.text.trim() !== "" && cidField.text.trim() !== ""
             onClicked: {
-                logos.watch(
-                    root.backend.namePublish({ label: labelField.text.trim(), cid: cidField.text.trim() }),
-                    function (res) { root.lastNameKey = (res && res.name_key) ? res.name_key : "" },
-                    function (err) { root.reportError("SNS publish failed", err.detail || err.message || err.code || "") }
+                if (!root.backend)
+                    return
+                root.backend.namePublish({ label: labelField.text.trim(), cid: cidField.text.trim() }).then(
+                    function (res) { root.lastNameKey = (res && res.nameKey) ? res.nameKey : "" },
+                    function (err) { root.reportError("SNS publish failed", Utils.formatError(err)) }
                 )
             }
         }
@@ -50,10 +52,11 @@ ColumnLayout {
             compact: true
             enabled: root.running && labelField.text.trim() !== ""
             onClicked: {
-                logos.watch(
-                    root.backend.nameStopPublishing({ label: labelField.text.trim() }),
+                if (!root.backend)
+                    return
+                root.backend.nameStopPublishing({ label: labelField.text.trim() }).then(
                     function () { root.lastNameKey = "" },
-                    function (err) { root.reportError("SNS unpublish failed", err.detail || err.message || err.code || "") }
+                    function (err) { root.reportError("SNS unpublish failed", Utils.formatError(err)) }
                 )
             }
         }
@@ -76,12 +79,13 @@ ColumnLayout {
             compact: true
             enabled: root.running && keyField.text.trim() !== ""
             onClicked: {
-                logos.watch(
-                    root.backend.nameResolve({ name_key: keyField.text.trim() }),
+                if (!root.backend)
+                    return
+                root.backend.nameResolve({ nameKey: keyField.text.trim() }).then(
                     function (res) {
                         root.lastResolvedCid = (res && res.found && res.cid) ? res.cid : "(not found)"
                     },
-                    function (err) { root.reportError("SNS resolve failed", err.detail || err.message || err.code || "") }
+                    function (err) { root.reportError("SNS resolve failed", Utils.formatError(err)) }
                 )
             }
         }
@@ -91,10 +95,11 @@ ColumnLayout {
             compact: true
             enabled: root.running && keyField.text.trim() !== ""
             onClicked: {
-                logos.watch(
-                    root.backend.nameRefresh({ name_key: keyField.text.trim() }),
+                if (!root.backend)
+                    return
+                root.backend.nameRefresh({ nameKey: keyField.text.trim() }).then(
                     function () {},
-                    function (err) { root.reportError("SNS refresh failed", err.detail || err.message || err.code || "") }
+                    function (err) { root.reportError("SNS refresh failed", Utils.formatError(err)) }
                 )
             }
         }

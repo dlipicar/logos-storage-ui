@@ -94,7 +94,7 @@ LogosFrame {
                 LogosIcon {
                     Layout.preferredWidth: 36
                     Layout.preferredHeight: 36
-                    source: Qt.resolvedUrl("folder-upload-line.svg")
+                    source: Qt.resolvedUrl("assets/folder-upload-line.svg")
                     color: Theme.palette.textTertiary
                 }
             }

@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Logos.Theme
 import Logos.Controls
+import "Utils.js" as Utils
 
 LogosFrame {
     id: root
@@ -31,15 +32,15 @@ LogosFrame {
     }
 
     function toggleNode() {
-        if (!root.ready || !root.backend || typeof logos === "undefined" || !logos)
+        if (!root.ready || !root.backend)
             return
         if (root.effectiveStatus === "running") {
-            logos.watch(root.backend.stopNode({}), function () {}, function (err) {
-                root.reportError("Stop failed", err.detail || err.message || err.code || "")
+            root.backend.stopNode({}).then(function () {}, function (err) {
+                root.reportError("Stop failed", Utils.formatError(err))
             })
         } else {
-            logos.watch(root.backend.startNode(), function () {}, function (err) {
-                root.reportError("Start failed", err.detail || err.message || err.code || "")
+            root.backend.startNode().then(function () {}, function (err) {
+                root.reportError("Start failed", Utils.formatError(err))
             })
         }
     }
@@ -69,7 +70,7 @@ LogosFrame {
             Image {
                 Layout.preferredWidth: 24
                 Layout.preferredHeight: 24
-                source: Qt.resolvedUrl("node-tree.svg")
+                source: Qt.resolvedUrl("assets/node-tree.svg")
                 sourceSize: Qt.size(48, 48)
                 fillMode: Image.PreserveAspectFit
             }

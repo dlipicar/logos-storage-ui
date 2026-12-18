@@ -3,10 +3,12 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Logos.Theme
 import Logos.Controls
+import "Utils.js" as Utils
 
 Popup {
     id: root
     objectName: "settingsPopup"
+    popupType: Popup.Item
     modal: true
     anchors.centerIn: Overlay.overlay
     width: Math.min(540, parent ? parent.width - 40 : 520)
@@ -65,10 +67,11 @@ Popup {
                 compact: true
                 enabled: root.ready
                 onClicked: {
-                    logos.watch(
-                        root.backend.setLogLevel({ level: logLevelBox.currentText }),
+                    if (!root.ready || !root.backend)
+                        return
+                    root.backend.setLogLevel({ level: logLevelBox.currentText }).then(
                         function () {},
-                        function (err) { root.reportError("Log level failed", err.detail || err.message || err.code || "") }
+                        function (err) { root.reportError("Log level failed", Utils.formatError(err)) }
                     )
                 }
             }
@@ -88,10 +91,11 @@ Popup {
                 compact: true
                 enabled: root.ready && peerIdField.text.trim() !== ""
                 onClicked: {
-                    logos.watch(
-                        root.backend.connectPeer({ peer_id: peerIdField.text.trim() }),
+                    if (!root.ready || !root.backend)
+                        return
+                    root.backend.connectPeer({ peerId: peerIdField.text.trim() }).then(
                         function () { peerIdField.text = "" },
-                        function (err) { root.reportError("Connect peer failed", err.detail || err.message || err.code || "") }
+                        function (err) { root.reportError("Connect peer failed", Utils.formatError(err)) }
                     )
                 }
             }

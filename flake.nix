@@ -25,7 +25,7 @@
       flake = false;
     };
     logos-module-builder = {
-      url = "github:logos-co/logos-module-builder/logos-core-nim";
+      url = "github:logos-co/logos-module-builder/3675b41531c641433eb9d1bb4b40f22e900faccb";
       inputs.logos-sdk-cpp.follows = "logos-sdk-cpp";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-core-nim.follows = "logos-core-nim";
@@ -66,6 +66,7 @@
           lcnCommon = logos-sdk-common.packages.${system}.lcn-common;
           logosSdkCpp = logos-sdk-cpp.packages.${system}.logos-sdk-cpp;
           mkLogosUiLgxPackage = logos-module-builder.lib.mkLogosUiLgxPackageFor system;
+          mkLogosAppLgxPackage = logos-module-builder.lib.mkLogosAppLgxPackageFor system;
 
           storageFetchCddl = "${logos-sdk-common}/logos_sdk_common/contracts/lcn_storage_fetch.cddl";
           metricsSourceCddl = "${logos-sdk-common}/logos_sdk_common/contracts/lcn_metrics_source.cddl";
@@ -96,9 +97,8 @@
               test -s $out/storage_module_client.hpp
             '';
 
-          # Canonical signed `.lgx` v1 package built via `mkLogosUiLgxPackage`
-          # (runs `lcn-common describe`, `logos-cpp-gen render`, `mkLogosCppModule` + `logos-module-check`,
-          # `lcn-conform`, `logos-qt-gen`, `lcn-pkg pack`, and `lcn-pkg verify`).
+          # Legacy Stage 2 signed `.lgx` v1 package built via `mkLogosUiLgxPackage`
+          # (kept intact until Phase 6 under `[D32]`).
           storageUiLgx = mkLogosUiLgxPackage {
             packageName = "logos-storage-ui";
             version = "4.0.0";
@@ -119,6 +119,31 @@
               intent_actions = [ "storage.open_cid" ];
               min_basecamp_version = "2.0.0";
             };
+            cmakeFlags = [
+              "-DLOGOS_CLIENTS_DIR=${clientHeaders}"
+            ];
+            devSign = true;
+            runConform = true;
+          };
+
+          # Phase 5 B2 (`qt-host.presentation.1`, [G1280]): Qt6-free multi-module `.lgx` package
+          # containing `storage_ui_backend` + `storage_ui_view` with deterministic format-1 stub,
+          # `logos-qml-check --view-dir`, mandatory `<view>/backend.{lcnbd,schema.cbor}` [B2-C1],
+          # and `lcn-pkg verify`.
+          storageAppLgx = mkLogosAppLgxPackage {
+            packageName = "logos-storage-ui";
+            version = "4.0.0";
+            src = ./.;
+            moduleName = "storage_ui_backend";
+            libName = "storage_ui_backend";
+            contractFile = ./contracts/storage_ui_backend.cddl;
+            supportFiles = [ lcnUiModelCddl ];
+            viewModuleName = "storage_ui_view";
+            qmlDir = ./src/qml;
+            iconsDir = ./src/icons;
+            entry = "Main.qml";
+            title = "Storage";
+            icon = "storage.png";
             cmakeFlags = [
               "-DLOGOS_CLIENTS_DIR=${clientHeaders}"
             ];
@@ -219,21 +244,82 @@
               echo "PASSED storage-ui-lgx-verify-check"
             } | tee "$out/report.txt"
           '';
+
+          # Phase 5 B2 multi-module `.lgx` verification: signed `.lgx` (`lcn-pkg verify`),
+          # `lcn-conform`, untouched format-1 stub digest, mandatory `<view>/backend.{lcnbd,schema.cbor}`
+          # [B2-C1], `logos-qml-check --view-dir`, and `ViewTextArea` in `DebugPopup.qml` [B2-C2].
+          appLgxVerifyCheck = pkgs.runCommand "storage-ui-app-lgx-verify-check"
+            {
+              nativeBuildInputs = [
+                storageAppLgx.lcnViewKit
+                storageAppLgx.lcnViewStub
+                pkgs.b3sum
+              ];
+            }
+            ''
+              set -euo pipefail
+              mkdir -p $out
+              test -s "${storageAppLgx}/logos-storage-ui-4.0.0.lgx"
+              test -s "${storageAppLgx}/verify-report.txt"
+              test -s "${storageAppLgx}/conform-report.txt"
+              grep -q 'package: logos-storage-ui 4.0.0' "${storageAppLgx}/verify-report.txt"
+              grep -q 'module: storage_ui_backend' "${storageAppLgx}/verify-report.txt"
+              grep -q 'module: storage_ui_view' "${storageAppLgx}/verify-report.txt"
+              ! grep -q '^\[FAIL\]' "${storageAppLgx}/conform-report.txt"
+
+              vdir="$(find "${storageAppLgx}/staged/variants" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+              vid="$(basename "$vdir")"
+              case "$vid" in
+                linux-x86_64) stubPlat="linux-x86_64"; stubExt="so" ;;
+                linux-aarch64) stubPlat="linux-aarch64"; stubExt="so" ;;
+                darwin-aarch64) stubPlat="darwin-arm64"; stubExt="dylib" ;;
+                *) echo "unexpected variant id: $vid" >&2; exit 1 ;;
+              esac
+
+              want="$(lcn-viewstub digest --format 1 --platform "$stubPlat" storage_ui_view)"
+              got="$(b3sum --no-names "$vdir/lib/libstorage_ui_view.view.$stubExt")"
+              [ "$want" = "$got" ] || { echo "stub digest mismatch: $got != $want" >&2; exit 1; }
+
+              cmp "$vdir/storage_ui_view/backend.lcnbd" "${storageAppLgx.generated}/storage_ui_backend.lcnbd"
+              cmp "$vdir/storage_ui_view/backend.schema.cbor" "${storageAppLgx.generated}/storage_ui_backend.schema.cbor"
+              test -f "$vdir/storage_ui_view/Main.qml"
+              test -f "$vdir/storage_ui_view/storage.png"
+              test -f "$vdir/storage_ui_view/view.cbor"
+              test -f "$vdir/storage_ui_view/assets/badge-alpha.png"
+
+              # [B2-C2, G1167] Ensure DebugPopup uses Logos.ViewKit ViewTextArea (zero bare TextArea).
+              grep -q '^import Logos\.ViewKit$' "$vdir/storage_ui_view/DebugPopup.qml"
+              grep -q 'ViewTextArea {' "$vdir/storage_ui_view/DebugPopup.qml"
+              ! grep -qE '(^|[^A-Za-z0-9_])TextArea\s*\{' "$vdir/storage_ui_view/DebugPopup.qml"
+
+              logos-qml-check --view-dir "$vdir/storage_ui_view"
+
+              {
+                echo "storage_ui_view stub digest ($stubPlat): $got"
+                cat "${storageAppLgx}/verify-report.txt"
+                echo "---"
+                cat "${storageAppLgx}/conform-report.txt"
+                echo "PASSED storage-ui-app-lgx-verify-check"
+              } | tee "$out/report.txt"
+            '';
         in
         {
           packages = {
             logos-storage-ui = storageUiLgx;
+            app-lgx = storageAppLgx;
             default = storageUiLgx;
             inherit clientHeaders contractRoot;
           };
           checks = {
             lgx-verify = lgxVerifyCheck;
+            app-lgx-verify = appLgxVerifyCheck;
             lcn-conform = storageUiLgx.backendModule.conformCheck;
             unit-and-contract-tests = unitAndContractTests;
             qml-tests = qmlTests;
             default = pkgs.runCommand "logos-storage-ui-all-checks" { } ''
               mkdir -p $out
               cat "${lgxVerifyCheck}/report.txt" > "$out/report.txt"
+              cat "${appLgxVerifyCheck}/report.txt" >> "$out/report.txt"
               cat "${unitAndContractTests}/report.txt" >> "$out/report.txt"
               cat "${qmlTests}/report.txt" >> "$out/report.txt"
             '';
