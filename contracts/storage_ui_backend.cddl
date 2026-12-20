@@ -5,8 +5,8 @@ _module = "storage_ui_backend"
 ; (`logos-storage-ui` v2 on `logos-core-nim` / `logos-sdk-cpp`).
 ;
 ; Runs inside `logos-module-host` with `placement: "sandbox"`, `permissions: []`.
-; Communicates exclusively with `storage_module` v2 (frozen root
-; `21c2461c37aef74bf882f13d77254f328275215a3225323b5b2953b415f5cf28`) over
+; Communicates exclusively with `storage_module` v3 (frozen root
+; `f85e1f98f120b5220a227c1fe1b80fb6e97474d6342b77a9acca689ce175a506`) over
 ; authorized Logos Core Runtime routes.
 ;
 ; Conformance:
@@ -414,7 +414,13 @@ storage_ui.set_advertise_response =
   { advertise: bool } /
   { failure: storage_ui.failure }
 
-; -- Storage Name Service (SNS, G480) --
+; -- Storage Name Service (SNS, G480 / v0.6.1) --
+
+storage_ui.published_name = {
+  label: storage_ui.name_label,
+  cid: storage_ui.cid,
+  name_key: storage_ui.name_key,
+}
 
 storage_ui.name_publish_request = {
   label: storage_ui.name_label,
@@ -434,8 +440,15 @@ storage_ui.name_stop_publishing_response =
   { stopped: bool } /
   { failure: storage_ui.failure }
 
+storage_ui.name_list_request = {}
+
+storage_ui.name_list_response =
+  { names: [* storage_ui.published_name] } /
+  { failure: storage_ui.failure }
+
 storage_ui.name_refresh_request = {
   name_key: storage_ui.name_key,
+  record: tstr .size (1..4096),
 }
 
 storage_ui.name_refresh_response =

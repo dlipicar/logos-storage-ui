@@ -1132,11 +1132,37 @@ void StorageUiEngine::refresh_manifests_and_space_best_effort() {
     return make_ok_resp<::storage_ui::Name_stop_publishing_response>([&](auto& ok) { ok.stopped = true; });
 }
 
+::storage_ui::Name_list_response StorageUiEngine::name_list() {
+    if (!client_) {
+        return make_err_resp<::storage_ui::Name_list_response>({"unavailable", "storage client not configured"});
+    }
+    auto res = client_->name_list();
+    if (!res.ok) {
+        record_error(res.error.code, res.error.detail);
+        return make_err_resp<::storage_ui::Name_list_response>(make_failure(res.error));
+    }
+    return make_ok_resp<::storage_ui::Name_list_response>([&](auto& ok) {
+        ok.names.reserve(res.value.size());
+        for (const auto& n : res.value) {
+            ::storage_ui::Published_name item;
+            item.label = clamp_str(n.label, 256u);
+            item.cid = clamp_str(n.cid, 128u);
+            item.name_key = clamp_str(n.name_key, 128u);
+            ok.names.push_back(std::move(item));
+        }
+    });
+}
+
 ::storage_ui::Name_refresh_response StorageUiEngine::name_refresh(const ::storage_ui::Name_refresh_request& req) {
     if (!client_) {
         return make_err_resp<::storage_ui::Name_refresh_response>({"unavailable", "storage client not configured"});
     }
-    auto res = client_->name_refresh(req.name_key);
+    if (req.name_key.empty() || req.record.empty() || req.record.size() > 4096u) {
+        record_error("invalid-argument", "name_key and signed record (1..4096 bytes) are required");
+        return make_err_resp<::storage_ui::Name_refresh_response>(
+            {"invalid-argument", "name_key and signed record (1..4096 bytes) are required"});
+    }
+    auto res = client_->name_refresh(req.name_key, req.record);
     if (!res.ok) {
         record_error(res.error.code, res.error.detail);
         return make_err_resp<::storage_ui::Name_refresh_response>(make_failure(res.error));

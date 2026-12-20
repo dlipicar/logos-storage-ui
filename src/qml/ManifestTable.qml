@@ -151,6 +151,9 @@ LogosFrame {
                             root.reportError("Refresh failed", root.formatErr(err))
                         })
                     }
+                    if (root.activeTab === 2) {
+                        namesList.refreshPublishedNames(true)
+                    }
                 }
             }
         }
@@ -271,6 +274,7 @@ LogosFrame {
 
         // Tab 2: Storage Name Service (SNS)
         NamesList {
+            id: namesList
             visible: root.activeTab === 2
             Layout.fillWidth: true
             Layout.fillHeight: true

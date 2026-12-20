@@ -35,6 +35,8 @@ int g_checks = 0;
 constexpr std::string_view kVersion = "module_version";
 constexpr std::string_view kChunk = "upload_chunk";
 constexpr std::string_view kUpload = "upload_file";
+constexpr std::string_view kNameList = "name_list";
+constexpr std::string_view kNameRefresh = "name_refresh";
 
 LeaseSetup setupOn(Stage& st) { return LeaseSetup{[&st] { return st.route_set(); }, st.clock()}; }
 
@@ -148,6 +150,54 @@ void test_progress_on_the_transfer_handle() {
     CHECK(ranOn(st, kUpload) == (std::vector<std::size_t>{1, 2}));
 }
 
+void test_sns_v3_wire_calls() {
+    std::cout << "[lease] storage_module v3 SNS wire calls (`name_list` and `name_refresh(name_key, record)`)...\n";
+    Stage st(60'000);
+    st.rc.set_respond([](std::string_view m, std::size_t) -> Answer {
+        if (m == kNameList) {
+            ::storage::Name_list_response resp;
+            ::storage::Name_list_response_AR_Map_names ok_arm;
+            ::storage::Published_name entry;
+            entry.label = "catalog";
+            entry.cid = "zDvMockCid1";
+            entry.name_key = "zE2PfUh72MockKey";
+            ok_arm.names.push_back(std::move(entry));
+            resp.arm = std::move(ok_arm);
+            return ok(resp);
+        }
+        if (m == kNameRefresh) {
+            ::storage::Name_refresh_response resp;
+            resp.arm.emplace<0>();
+            return ok(resp);
+        }
+        return fail(LOGOS_ERR_MODULE);
+    });
+
+    LogosStorageClient client(::logos::sdk::Services{}, 1000u, setupOn(st));
+    auto list_res = client.name_list();
+    CHECK(list_res.ok);
+    CHECK(list_res.value.size() == 1u);
+    if (list_res.value.size() == 1u) {
+        CHECK(list_res.value[0].label == "catalog");
+        CHECK(list_res.value[0].cid == "zDvMockCid1");
+        CHECK(list_res.value[0].name_key == "zE2PfUh72MockKey");
+    }
+
+    auto ref_res = client.name_refresh("zE2PfUh72MockKey", "c2lnbmVkLW5hbWUtcmVjb3Jk");
+    CHECK(ref_res.ok);
+    CHECK(st.rc.handle(0).count(kNameList) == 1);
+    CHECK(st.rc.handle(0).count(kNameRefresh) == 1);
+    {
+        auto& h = st.rc.handle(0);
+        std::lock_guard<std::mutex> lock(h.mu);
+        CHECK(!h.calls.empty() && h.calls.back().method == kNameRefresh);
+        if (!h.calls.empty() && h.calls.back().method == kNameRefresh) {
+            CHECK(text_field(h.calls.back().params, "name_key") == "zE2PfUh72MockKey");
+            CHECK(text_field(h.calls.back().params, "record") == "c2lnbmVkLW5hbWUtcmVjb3Jk");
+        }
+    }
+}
+
 void test_closed() {
     std::cout << "[lease] A closed client closes its route and calls nothing...\n";
     Stage st(60'000);
@@ -167,6 +217,7 @@ int main() {
     test_calls_follow_the_lease();
     test_retry_only_what_never_ran();
     test_progress_on_the_transfer_handle();
+    test_sns_v3_wire_calls();
     test_closed();
     if (g_failures != 0) {
         std::cerr << "STORAGE_ROUTE_LEASE_TESTS_FAILED: " << g_failures << " of " << g_checks << " checks\n";

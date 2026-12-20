@@ -122,6 +122,12 @@ struct FetchStatusResult {
     bool done = false;
 };
 
+struct PublishedNameInfo {
+    std::string label;
+    std::string cid;
+    std::string name_key;
+};
+
 class IStorageClient {
 public:
     virtual ~IStorageClient() = default;
@@ -188,7 +194,9 @@ public:
                                                    const std::string& cid,
                                                    std::optional<std::uint64_t> seqnum) = 0;
     virtual ClientResult<Unit> name_stop_publishing(const std::string& label) = 0;
-    virtual ClientResult<Unit> name_refresh(const std::string& name_key) = 0;
+    virtual ClientResult<std::vector<PublishedNameInfo>> name_list() = 0;
+    virtual ClientResult<Unit> name_refresh(const std::string& name_key,
+                                            const std::string& record) = 0;
     virtual ClientResult<std::optional<std::string>> name_resolve(const std::string& name_key) = 0;
     virtual ClientResult<bool> name_is_key(const std::string& name_key) = 0;
     virtual ClientResult<std::optional<std::string>> name_resolve_key(const std::string& peer_id,

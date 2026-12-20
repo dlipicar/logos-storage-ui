@@ -75,6 +75,7 @@ public:
     ::storage_ui::Name_publish_response name_publish(const ::storage_ui::Name_publish_request& req);
     ::storage_ui::Name_stop_publishing_response name_stop_publishing(
         const ::storage_ui::Name_stop_publishing_request& req);
+    ::storage_ui::Name_list_response name_list();
     ::storage_ui::Name_refresh_response name_refresh(const ::storage_ui::Name_refresh_request& req);
     ::storage_ui::Name_resolve_response name_resolve(const ::storage_ui::Name_resolve_request& req);
     ::storage_ui::Name_is_key_response name_is_key(const ::storage_ui::Name_is_key_request& req);

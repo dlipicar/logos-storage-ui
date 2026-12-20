@@ -100,6 +100,9 @@ public:
     std::unordered_map<std::string, std::pair<std::string, std::size_t>> download_pos;
     std::unordered_map<std::string, std::string> sns_label_to_key;
     std::unordered_map<std::string, std::string> sns_key_to_cid;
+    std::string last_refreshed_key;
+    std::string last_refreshed_record;
+    std::size_t name_refresh_calls = 0;
     std::uint64_t next_id = 1;
     std::uint64_t fetch_seq = 100;
     bool fetch_cancelled = false;
@@ -345,8 +348,22 @@ public:
         return R<Unit>::success({});
     }
 
-    R<Unit> name_refresh(const std::string& name_key) override {
-        if (!sns_key_to_cid.contains(name_key)) return R<Unit>::failure("not-found", "unknown key");
+    R<std::vector<storage_ui_backend::PublishedNameInfo>> name_list() override {
+        std::vector<storage_ui_backend::PublishedNameInfo> out;
+        out.reserve(sns_label_to_key.size());
+        for (const auto& [label, key] : sns_label_to_key) {
+            auto cid_it = sns_key_to_cid.find(key);
+            out.push_back({label, cid_it != sns_key_to_cid.end() ? cid_it->second : "", key});
+        }
+        return R<std::vector<storage_ui_backend::PublishedNameInfo>>::success(std::move(out));
+    }
+
+    R<Unit> name_refresh(const std::string& name_key, const std::string& record) override {
+        ++name_refresh_calls;
+        if (record.empty()) return R<Unit>::failure("invalid-argument", "empty signed record");
+        if (!sns_key_to_cid.contains(name_key)) return R<Unit>::failure("invalid-argument", "unknown key");
+        last_refreshed_key = name_key;
+        last_refreshed_record = record;
         return R<Unit>::success({});
     }
 
@@ -368,7 +385,7 @@ public:
 };
 
 void test_engine_full_surface() {
-    std::cout << "[1/3] Testing StorageUiEngine across all storage_module v2 operations...\n";
+    std::cout << "[1/3] Testing StorageUiEngine across all storage_module v3 operations...\n";
     auto mock = std::make_shared<MockStorageClient>();
 
     std::vector<::storage_ui::View_state_changed_event> state_events;
@@ -608,8 +625,10 @@ void test_engine_full_surface() {
         CHECK(mock->fetch_cancelled);
     }
 
-    // Storage Name Service (G480)
+    // Storage Name Service (G480 / storage_module v3)
     {
+        with_ok(engine.name_list(), [](const auto& ok) { CHECK(ok.names.empty()); });
+
         std::string nkey;
         ::storage_ui::Name_publish_request np;
         np.label = "my-site";
@@ -618,6 +637,13 @@ void test_engine_full_surface() {
         with_ok(engine.name_publish(np), [&](const auto& ok) { nkey = ok.name_key; });
         CHECK(!nkey.empty());
 
+        with_ok(engine.name_list(), [&](const auto& ok) {
+            CHECK(ok.names.size() == 1u);
+            CHECK(ok.names[0].label == "my-site");
+            CHECK(ok.names[0].cid == uploaded_cid);
+            CHECK(ok.names[0].name_key == nkey);
+        });
+
         ::storage_ui::Name_is_key_request ik1;
         ik1.name_key = nkey;
         with_ok(engine.name_is_key(ik1), [](const auto& ok) { CHECK(ok.is_key); });
@@ -625,9 +651,44 @@ void test_engine_full_surface() {
         ik2.name_key = "not-a-key";
         with_ok(engine.name_is_key(ik2), [](const auto& ok) { CHECK(!ok.is_key); });
 
+        // v3 name_refresh requires both name_key and signed base64url record (1..4096 bytes)
+        const std::size_t calls_before_bad = mock->name_refresh_calls;
+        {
+            ::storage_ui::Name_refresh_request bad_empty_rec;
+            bad_empty_rec.name_key = nkey;
+            bad_empty_rec.record = "";
+            auto r = engine.name_refresh(bad_empty_rec);
+            CHECK(!is_ok_resp(r));
+            CHECK(get_failure(r).code == "invalid-argument");
+            CHECK(mock->name_refresh_calls == calls_before_bad);
+        }
+        {
+            ::storage_ui::Name_refresh_request bad_long_rec;
+            bad_long_rec.name_key = nkey;
+            bad_long_rec.record = std::string(4097u, 'A');
+            auto r = engine.name_refresh(bad_long_rec);
+            CHECK(!is_ok_resp(r));
+            CHECK(get_failure(r).code == "invalid-argument");
+            CHECK(mock->name_refresh_calls == calls_before_bad);
+        }
+        {
+            ::storage_ui::Name_refresh_request bad_empty_key;
+            bad_empty_key.name_key = "";
+            bad_empty_key.record = "c2lnbmVkLXJlY29yZA";
+            auto r = engine.name_refresh(bad_empty_key);
+            CHECK(!is_ok_resp(r));
+            CHECK(get_failure(r).code == "invalid-argument");
+            CHECK(mock->name_refresh_calls == calls_before_bad);
+        }
+
+        const std::string signed_record = "eyJ2ZXJzaW9uIjoxLCJuYW1lIjoibXktc2l0ZSIsInNpZyI6Im1vY2sifQ";
         ::storage_ui::Name_refresh_request nrf;
         nrf.name_key = nkey;
+        nrf.record = signed_record;
         with_ok(engine.name_refresh(nrf), [](const auto& ok) { CHECK(ok.refreshed); });
+        CHECK(mock->name_refresh_calls == calls_before_bad + 1u);
+        CHECK(mock->last_refreshed_key == nkey);
+        CHECK(mock->last_refreshed_record == signed_record);
 
         ::storage_ui::Name_resolve_request nres;
         nres.name_key = nkey;
@@ -646,6 +707,7 @@ void test_engine_full_surface() {
         nsp.label = "my-site";
         with_ok(engine.name_stop_publishing(nsp), [](const auto& ok) { CHECK(ok.stopped); });
         with_ok(engine.name_resolve(nres), [](const auto& ok) { CHECK(!ok.found && !ok.cid.has_value()); });
+        with_ok(engine.name_list(), [](const auto& ok) { CHECK(ok.names.empty()); });
     }
 
     // Remove & stop_node (W3-S drain)
@@ -678,6 +740,15 @@ void test_route_request_is_generated() {
     CHECK(std::equal(req.schema_cbor.begin(), req.schema_cbor.end(), StorageModuleClient::schema_response.begin()));
     CHECK(req.cardinality == ::logos::sdk::RouteCardinality::Single);
     CHECK(req.request_key.empty());  // `open_route` makes a fresh one (G339)
+
+    char hex[65];
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (std::size_t i = 0; i < 32u; ++i) {
+        hex[i * 2] = kHex[(req.contract_root[i] >> 4) & 0xFu];
+        hex[i * 2 + 1] = kHex[req.contract_root[i] & 0xFu];
+    }
+    hex[64] = '\0';
+    std::cout << "  storage_module route_request root: " << hex << "\n";
 }
 
 struct CabiHarness {
@@ -828,7 +899,48 @@ void test_c_abi_dlopen_contract(const char* lib_path) {
         fn_free(inst, out_ptr);
     }
 
-    // 3. Verify legacy `init` and `destroy` methods do NOT exist (Owner Row 63 / D6)
+    // 3. Verify v3 SNS CBOR contract validation on C ABI dispatch (`name_refresh` requires `record`, `name_list` registered)
+    {
+        // v2-shaped `name_refresh` missing required `record` must be rejected by CBOR codec
+        std::vector<std::uint8_t> v2_payload;
+        ::logos::sdk::cbor::Writer w(v2_payload);
+        w.map(1);
+        w.text("name_key");
+        w.text("k51qzi5uqu5mock");
+        std::uint8_t* out_ptr = nullptr;
+        std::size_t out_len = 0;
+        logos_result_t cr = fn_dispatch(inst, "name_refresh", v2_payload.data(), v2_payload.size(), &out_ptr, &out_len);
+        CHECK(cr.code == LOGOS_ERR_INVALID_PARAMS);
+        if (out_ptr) fn_free(inst, out_ptr);
+    }
+    {
+        // `name_refresh` with empty `record` violates `tstr .size (1..4096)`
+        std::vector<std::uint8_t> empty_rec_payload;
+        ::logos::sdk::cbor::Writer w(empty_rec_payload);
+        w.map(2);
+        w.text("record");
+        w.text("");
+        w.text("name_key");
+        w.text("k51qzi5uqu5mock");
+        std::uint8_t* out_ptr = nullptr;
+        std::size_t out_len = 0;
+        logos_result_t cr = fn_dispatch(inst, "name_refresh", empty_rec_payload.data(), empty_rec_payload.size(),
+                                        &out_ptr, &out_len);
+        CHECK(cr.code == LOGOS_ERR_INVALID_PARAMS);
+        if (out_ptr) fn_free(inst, out_ptr);
+    }
+    {
+        // `name_list` is dispatched and decodes cleanly (returns failure arm without active storage_module route)
+        std::uint8_t* out_ptr = nullptr;
+        std::size_t out_len = 0;
+        logos_result_t cr = fn_dispatch(inst, "name_list", empty_map, sizeof(empty_map), &out_ptr, &out_len);
+        CHECK(cr.code == LOGOS_OK && out_ptr != nullptr && out_len > 0);
+        auto dec = ::logos::sdk::decode<::storage_ui::Name_list_response>(std::span(out_ptr, out_len));
+        CHECK(dec.has_value() && !is_ok_resp(*dec));
+        fn_free(inst, out_ptr);
+    }
+
+    // 4. Verify legacy `init` and `destroy` methods do NOT exist (Owner Row 63 / D6)
     {
         std::uint8_t* out_ptr = nullptr;
         std::size_t out_len = 0;

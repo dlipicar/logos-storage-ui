@@ -5,7 +5,7 @@
 // chunked upload/download (`upload_init`/`upload_chunk`/`upload_finalize`,
 // `download_init`/`download_chunk`/`download_finalize`), path-based file transfers with
 // invocation-scoped progress (`publish_scoped`), store operations, and Storage Name
-// Service (SNS) operations backed by `storage_module` v2.
+// Service (SNS) operations backed by `storage_module` v3.
 
 #include "logos_storage_client.hpp"
 #include "storage_ui_backend.hpp"
@@ -190,6 +190,11 @@ public:
     Result<::storage_ui::Name_stop_publishing_response> name_stop_publishing(
         Invocation&, const ::storage_ui::Name_stop_publishing_request& req) override {
         return engine_.name_stop_publishing(req);
+    }
+
+    Result<::storage_ui::Name_list_response> name_list(
+        Invocation&, const ::storage_ui::Name_list_request&) override {
+        return engine_.name_list();
     }
 
     Result<::storage_ui::Name_refresh_response> name_refresh(

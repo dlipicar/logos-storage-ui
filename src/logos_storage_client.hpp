@@ -24,8 +24,8 @@ struct LeaseSetup {
     ::logos::sdk::WallClock clock;
 };
 
-// Concrete `IStorageClient` talking to `storage_module` v2 (frozen root
-// `21c2461c37aef74bf882f13d77254f328275215a3225323b5b2953b415f5cf28`) over
+// Concrete `IStorageClient` talking to `storage_module` v3 (frozen root
+// `f85e1f98f120b5220a227c1fe1b80fb6e97474d6342b77a9acca689ce175a506`) over
 // a Logos Core Runtime route held by the SDK's lease (`RouteLease`, logos-sdk-common docs/ROUTE-LEASE.md,
 // + generated `StorageModuleClient`).
 class LogosStorageClient final : public IStorageClient {
@@ -94,7 +94,9 @@ public:
                                            const std::string& cid,
                                            std::optional<std::uint64_t> seqnum) override;
     ClientResult<Unit> name_stop_publishing(const std::string& label) override;
-    ClientResult<Unit> name_refresh(const std::string& name_key) override;
+    ClientResult<std::vector<PublishedNameInfo>> name_list() override;
+    ClientResult<Unit> name_refresh(const std::string& name_key,
+                                    const std::string& record) override;
     ClientResult<std::optional<std::string>> name_resolve(const std::string& name_key) override;
     ClientResult<bool> name_is_key(const std::string& name_key) override;
     ClientResult<std::optional<std::string>> name_resolve_key(const std::string& peer_id,

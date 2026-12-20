@@ -651,9 +651,27 @@ ClientResult<Unit> LogosStorageClient::name_stop_publishing(const std::string& l
     return unwrap_core_result<Unit>(std::move(r), [](const auto&) { return Unit{}; });
 }
 
-ClientResult<Unit> LogosStorageClient::name_refresh(const std::string& name_key) {
+ClientResult<std::vector<PublishedNameInfo>> LogosStorageClient::name_list() {
+    ::storage::Name_list_request req;
+    auto r = invoke_route<::storage::Name_list_response>(
+        [&](StorageModuleClient& c, auto&& cb) {
+            return c.prepare_name_list(req, timeout_ms_, std::forward<decltype(cb)>(cb));
+        },
+        timeout_ms_);
+    return unwrap_core_result<std::vector<PublishedNameInfo>>(std::move(r), [](const auto& ok) {
+        std::vector<PublishedNameInfo> out;
+        out.reserve(ok.names.size());
+        for (const auto& n : ok.names) {
+            out.push_back({n.label, n.cid, n.name_key});
+        }
+        return out;
+    });
+}
+
+ClientResult<Unit> LogosStorageClient::name_refresh(const std::string& name_key, const std::string& record) {
     ::storage::Name_refresh_request req;
     req.name_key = name_key;
+    req.record = record;
     auto r = invoke_route<::storage::Name_refresh_response>(
         [&](StorageModuleClient& c, auto&& cb) {
             return c.prepare_name_refresh(req, timeout_ms_, std::forward<decltype(cb)>(cb));

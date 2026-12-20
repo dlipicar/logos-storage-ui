@@ -72,7 +72,7 @@
           metricsSourceCddl = "${logos-sdk-common}/logos_sdk_common/contracts/lcn_metrics_source.cddl";
           lcnUiModelCddl = "${logos-view-module}/contracts/lcn_ui_model.cddl";
 
-          # `storage_module` v2 client headers. The client carries the contract's root and the
+          # `storage_module` v3 client headers. The client carries the contract's root and the
           # `logos.schema_response` its routes need (`StorageModuleClient::route_request()`).
           clientHeaders = pkgs.runCommand "storage-ui-client-headers"
             {
